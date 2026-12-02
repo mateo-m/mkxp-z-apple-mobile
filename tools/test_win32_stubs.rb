@@ -619,6 +619,17 @@ assert_eq(Win32API.new('Kernel32', 'GetCommandLineW', '', 'p').call, 0, 'GetComm
   assert_eq(spi.call(0x30, 0, buffer, 0), 0, 'SPI_GETWORKAREA refuses a buffer that is not a RECT')
 end
 
+# A game can keep a Win32API object in a constant with the name of the
+# function, and then ask for the same function again.
+Object.const_set(:ShellExecute, Win32API.new('shell32', 'ShellExecute', 'LPPPPL', 'L'))
+assert_eq(
+  Win32API.new('shell32', 'ShellExecute', 'LPPPPL', 'L').call(0, 'open', 'x', 0, 0, 1),
+  0,
+  'a game constant with the name of a function is not taken as its stand-in'
+)
+assert_eq(Win32API.new('user32', 'GetSystemMetrics', 'I', 'I').Call(0), 512, 'Win32API#Call works as Win32API#call')
+Object.send(:remove_const, :ShellExecute)
+
 old_block = Win32API_Impl::FakeHeap.alloc('old block')
 prev_verbose = $VERBOSE
 $VERBOSE = nil
@@ -636,10 +647,37 @@ $VERBOSE = prev_verbose
 
 assert_eq(Win32API.new('kernel32', 'LoadLibrary', 'p', 'l').call('gif.dll'), 0, "a call with no stand-in returns 0 under mkxp-z's Win32API")
 assert_eq(Win32API.new('user32', 'GetSystemMetrics', 'I', 'I').call(0), 512, "a stand-in still answers under mkxp-z's Win32API")
+assert_eq(Win32API.new('user32', 'GetSystemMetrics', 'I', 'I').Call(0), 512, "Win32API#Call works under mkxp-z's Win32API")
 $win32KeyStates = [true]
 Graphics.update
 assert_eq($win32KeyStates, nil, "Graphics.update clears the key states under mkxp-z's wrap")
 
+
+# Aveyond builds its save folder from the My Documents folder.
+documents = ' ' * 256
+assert_eq(
+  Win32API.new('shell32.dll', 'SHGetFolderPath', %w[P I P I P], 'I').call(0, 0x23, 0, 0, documents),
+  0,
+  'SHGetFolderPath reports success'
+)
+assert_eq(documents.strip.delete("\0"), ENV['USERPROFILE'].chomp('/'), 'SHGetFolderPath gives the save folder')
+
+profile = ENV['USERPROFILE']
+ENV['USERPROFILE'] = "/#{'a' * 259}"
+documents = ' ' * 260
+assert_eq(
+  Win32API.new('shell32.dll', 'SHGetFolderPath', %w[P I P I P], 'I').call(0, 0x23, 0, 0, documents),
+  -0x7FFFBFFB,
+  'SHGetFolderPath fails for a save folder that does not fit in the buffer'
+)
+assert_eq(documents, ' ' * 260, 'SHGetFolderPath writes nothing when the save folder does not fit')
+ENV['USERPROFILE'] = profile
+documents = ' ' * (ENV['USERPROFILE'].chomp('/').bytesize)
+assert_eq(
+  Win32API.new('shell32.dll', 'SHGetFolderPath', %w[P I P I P], 'I').call(0, 0x23, 0, 0, documents),
+  -0x7FFFBFFB,
+  'SHGetFolderPath fails for a buffer with no room for the end of the path'
+)
 
 logged = []
 System.define_singleton_method(:puts) { |*args| logged << args.join }
@@ -651,4 +689,4 @@ assert_eq(logged, ['[Win32API] [nosuch:Missing] []'], 'a missing call logs once,
 Win32API.new('nosuch', 'Other', '', '').call
 assert_eq(logged.last, '[Win32API] [nosuch:Other] []', 'another missing call logs too')
 
-test_passed('test_win32_stubs', 124)
+test_passed('test_win32_stubs', 132)

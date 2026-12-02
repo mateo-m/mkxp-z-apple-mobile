@@ -854,6 +854,171 @@ module Win32API_Impl
     end
   end
 
+  module Shell32
+    # Each special folder is the save folder of the game.
+    class SHGetFolderPath
+      # 0x80004005 as the signed 32-bit value that Windows returns.
+      E_FAIL = -0x7FFFBFFB
+      MAX_PATH = 260
+
+      def call(args)
+        path = "#{ENV['USERPROFILE'].to_s.sub(%r{[/\\]\z}, '')}\0"
+        buffer = args[4]
+        return E_FAIL unless buffer.is_a?(String) && path.bytesize <= [buffer.bytesize, MAX_PATH].min
+
+        Win32API_Impl::Kernel32.write_buffer(buffer, path, MAX_PATH)
+        0
+      end
+    end
+    SHGetFolderPathA = SHGetFolderPath
+  end
+
+  module PeImage
+    RT_VERSION = 16
+    INTERNAL_NAME_KEY = "InternalName\0".unpack('C*').pack('v*')
+
+    def self.read(path)
+      # rubocop:disable Style/FileRead -- File.binread is absent on Ruby 1.8.
+      File.open(path, 'rb', &:read)
+      # rubocop:enable Style/FileRead
+    end
+
+    def self.find_pe_header(image)
+      return nil unless image[0, 2] == 'MZ' && image.length >= 0x40
+
+      header = image[0x3C, 4].unpack('V').first
+      image[header, 4] == "PE\0\0" ? header : nil
+    end
+
+    def self.read_image_base(image)
+      image[find_pe_header(image) + 24 + 28, 4].unpack('V').first
+    end
+
+    def self.find_file_offset(image, rva)
+      header = find_pe_header(image)
+      count, optional_size = image[header + 6, 16].unpack('vx12v')
+      table = header + 24 + optional_size
+      count.times do |index|
+        virtual_size, address, raw_size, raw_pointer = image[table + (index * 40) + 8, 16].unpack('V4')
+        next unless rva >= address && rva < address + [virtual_size, raw_size].max
+
+        return raw_pointer + rva - address
+      end
+      nil
+    end
+
+    def self.read_resources(image)
+      header = find_pe_header(image)
+      return [] unless header
+
+      directory = header + 24 + (image[header + 24, 2].unpack('v').first == 0x20B ? 112 : 96)
+      rva = image[directory + 16, 4].unpack('V').first
+      base = rva.zero? ? nil : find_file_offset(image, rva)
+      return [] unless base
+
+      collect_resources(image, base)
+    rescue StandardError
+      []
+    end
+
+    # A directory entry can point back at a directory that the walk
+    # already read. Each entry takes 8 bytes of the file, so a tree
+    # with more entries than that reads some parts again, and the walk
+    # stops there.
+    def self.collect_resources(image, base)
+      entries = []
+      budget = image.bytesize / 8
+      queue = [[0, nil]]
+      until queue.empty?
+        offset, type = queue.shift
+        named, numbered = image[base + offset + 12, 4].unpack('vv')
+        budget -= named + numbered
+        break if budget < 0
+
+        (named + numbered).times do |index|
+          name, target = image[base + offset + 16 + (index * 8), 8].unpack('VV')
+          if (target & 0x80000000).zero?
+            entries << read_data_entry(image, base + target, type || name)
+          else
+            queue << [target & 0x7FFFFFFF, type || name]
+          end
+        end
+      end
+      entries.compact
+    end
+
+    def self.read_data_entry(image, entry, type)
+      rva, size = image[entry, 8].unpack('VV')
+      start = find_file_offset(image, rva)
+      [type, image[start, size]] if start && start + size <= image.bytesize
+    end
+
+    def self.read_internal_name(image)
+      info = read_resources(image).find { |type, _bytes| type == RT_VERSION }
+      return nil unless info
+
+      blob = info[1]
+      key = blob.index(INTERNAL_NAME_KEY)
+      return nil unless key
+
+      start = (key + INTERNAL_NAME_KEY.length + 3) / 4 * 4
+      units = blob[start..-1].unpack('v*')
+      units = units[0, units.index(0) || units.length]
+      units.pack('U*')
+    rescue StandardError
+      nil
+    end
+  end
+
+  # GetSecurityCode reads the InternalName of the program that runs
+  # the game, and returns 1 when it is the name that the DLL holds. The
+  # Aveyond launcher writes the RGSS player in its resources to a file
+  # and runs that file, so the player inside a launcher counts as a
+  # program that runs the game.
+  module AmUtils
+    # The name operand of the `mov esi, name; mov ecx, length;
+    # repe cmpsb` that compares the two names.
+    COMPARE = /\xBE(....)\xB9(....)\xF3\xA6/mn.freeze
+
+    class GetSecurityCode
+      def call(_args)
+        expected = AmUtils.read_expected_name
+        return 0 unless expected
+
+        programs = AmUtils.find_game_files(/\.exe\z/i).sort_by { |name| File.size(name) }
+        programs.any? { |name| AmUtils.runs_game?(name, expected) } ? 1 : 0
+      end
+    end
+
+    def self.find_game_files(pattern)
+      Dir.entries(Dir.pwd).select { |name| name =~ pattern && File.file?(name) }
+    end
+
+    def self.read_expected_name
+      dll = find_game_files(/\Aamutils\.dll\z/i).first
+      return nil unless dll
+
+      image = PeImage.read(dll)
+      match = COMPARE.match(image)
+      return nil unless match && PeImage.find_pe_header(image)
+
+      address = match[1].unpack('V').first - PeImage.read_image_base(image)
+      length = match[2].unpack('V').first
+      start = PeImage.find_file_offset(image, address)
+      start ? image[start, length].sub(/\0.*\z/m, '') : nil
+    rescue StandardError
+      nil
+    end
+
+    def self.runs_game?(path, expected)
+      image = PeImage.read(path)
+      embedded = PeImage.read_resources(image).map { |_type, bytes| bytes }
+      ([image] + embedded).any? { |program| PeImage.read_internal_name(program) == expected }
+    rescue StandardError
+      false
+    end
+  end
+
   # Cross-call state for the MCI/AVI playback shim. Vinemon Sauce
   # Edition's title screen opens an AVI via Windows' MCI subsystem
   # (`mciSendString "open ... type AVIVideo alias X"` followed by
@@ -1777,10 +1942,18 @@ class Win32API
     dll = dll.sub(%r{\A(?:.*[/\\])?lib([^/\\]+)\.(?:so|dylib)\z}i, '\1')
     dll = kappatalize(dll.chomp('.dll'))
     func = kappatalize(func)
-    return unless Win32API_Impl.const_defined?(dll)
+    return unless Win32API.defines?(Win32API_Impl, dll)
 
     dll_impl = Win32API_Impl.const_get(dll)
-    @mkxp_wrap_impl = dll_impl.const_get(func).new if dll_impl.const_defined?(func)
+    @mkxp_wrap_impl = dll_impl.const_get(func).new if Win32API.defines?(dll_impl, func)
+  end
+
+  # On Ruby 1.9 and later, const_defined? on a module also finds the
+  # game's own top-level constants, such as a Win32API object kept as
+  # `ShellExecute`. Ruby 1.8 looks only in the module, and its
+  # const_defined? takes one argument.
+  def self.defines?(mod, name)
+    RUBY_VERSION < '1.9' ? mod.const_defined?(name) : mod.const_defined?(name, false)
   end
 
   def call(*args)
@@ -1790,5 +1963,11 @@ class Win32API
 
     Win32API.log_missing_once(@dll, @func, args)
     0
+  end
+
+  # RGSS's Win32API has Call too, and Aveyond uses it. A method, not an
+  # alias, so that it also runs a wrap that a game puts around call.
+  def Call(*args)
+    call(*args)
   end
 end
