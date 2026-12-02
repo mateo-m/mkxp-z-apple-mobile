@@ -85,6 +85,7 @@ USERDATA = Dir.mktmpdir('test_win32_stubs')
 at_exit { FileUtils.rm_rf(USERDATA) }
 
 ensure_ruby31_compat_aliases!
+REPORTED = []
 Object.const_set(:System, Module.new do
   module_function
 
@@ -92,6 +93,7 @@ Object.const_set(:System, Module.new do
   define_method(:puts) { |*_args| nil }
   define_method(:joiplay_compat?) { false }
   define_method(:is_windows?) { false }
+  define_method(:report_windows_function_missing) { |name| REPORTED << name }
 end)
 unless Kernel.method_defined?(:load_data)
   Kernel.module_eval do
@@ -630,6 +632,13 @@ assert_eq(
 assert_eq(Win32API.new('user32', 'GetSystemMetrics', 'I', 'I').Call(0), 512, 'Win32API#Call works as Win32API#call')
 Object.send(:remove_const, :ShellExecute)
 
+%w[USER32 USER32.DLL C:\\Windows\\System32\\user32.dll].each do |library|
+  assert_eq(Win32API.new(library, 'GetSystemMetrics', 'I', 'I').call(0), 512, "#{library} finds the user32 stand-in")
+end
+REPORTED.clear
+%w[NoSuch NOSUCH.DLL Data\\nosuch.dll].each { |library| Win32API.new(library, 'Probe', '', '').call }
+assert_eq(REPORTED, ['nosuch:Probe'], 'a missing call reports its library and function once for each spelling')
+
 old_block = Win32API_Impl::FakeHeap.alloc('old block')
 prev_verbose = $VERBOSE
 $VERBOSE = nil
@@ -689,4 +698,6 @@ assert_eq(logged, ['[Win32API] [nosuch:Missing] []'], 'a missing call logs once,
 Win32API.new('nosuch', 'Other', '', '').call
 assert_eq(logged.last, '[Win32API] [nosuch:Other] []', 'another missing call logs too')
 
-test_passed('test_win32_stubs', 132)
+assert_eq(REPORTED.count('nosuch:Missing'), 1, "a missing call reports once under mkxp-z's Win32API")
+
+test_passed('test_win32_stubs', 137)

@@ -1925,24 +1925,32 @@ class Win32API
   # lives on the class.
   @logged_missing = {}
 
+  # Games name one library in many ways, such as "USER32",
+  # "user32.dll", "System\\AmUtils.DLL" and, for a library that the
+  # game ships for each platform, "./libhmode7.so".
+  def self.library_name(dll)
+    name = File.basename(dll.to_s.tr('\\', '/'))
+    name = Regexp.last_match(1) if name =~ /\Alib(.+)\.(?:so|dylib)\z/i
+    name.sub(/\.dll\z/i, '').downcase
+  end
+
   def self.log_missing_once(dll, func, args)
-    name = "#{dll}:#{func}"
+    name = "#{library_name(dll)}:#{func}"
     return if @logged_missing[name]
 
     @logged_missing[name] = true
-    System.puts("[Win32API] [#{name}] #{args}")
+    System.puts("[Win32API] [#{dll}:#{func}] #{args}")
+    System.report_windows_function_missing(name)
   end
 
   def initialize(dll, func, *_args)
     @dll = dll
     @func = func
 
-    # A game that ships its own library names the file of each
-    # platform, such as "./libhmode7.so". Use the library name.
-    dll = dll.sub(%r{\A(?:.*[/\\])?lib([^/\\]+)\.(?:so|dylib)\z}i, '\1')
-    dll = kappatalize(dll.chomp('.dll'))
+    library = kappatalize(Win32API.library_name(dll)).downcase
     func = kappatalize(func)
-    return unless Win32API.defines?(Win32API_Impl, dll)
+    dll = Win32API_Impl.constants.map(&:to_s).find { |name| name.downcase == library }
+    return unless dll
 
     dll_impl = Win32API_Impl.const_get(dll)
     @mkxp_wrap_impl = dll_impl.const_get(func).new if Win32API.defines?(dll_impl, func)
