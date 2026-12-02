@@ -57,6 +57,10 @@ def resource_block(offset, rva, size)
   directory(1, 0x80000000 | (offset + 24)) + directory(1033, offset + 48) + [rva, size, 0, 0].pack('VVVV')
 end
 
+def pad4(bytes)
+  bytes.ljust((bytes.length + 3) / 4 * 4, "\0")
+end
+
 # A resource tree of [type, bytes] entries, each with one name and one
 # language, as a section that starts with the tree. Each entry has a
 # name directory, a language directory, and a data entry, in 64 bytes.
@@ -69,7 +73,7 @@ def build_resources(entries)
     block = 16 + (entries.length * 8) + (index * 64)
     tree << [type, 0x80000000 | block].pack('VV')
     blocks << resource_block(block, SECTION_RVA + data + blobs.length, bytes.length)
-    blobs << bytes.ljust((bytes.length + 3) / 4 * 4, "\0")
+    blobs << pad4(bytes)
   end
   tree + blocks + blobs
 end
@@ -143,7 +147,9 @@ assert_eq(
   'a broken program file does not stop the check'
 )
 assert_eq(
-  security_code('AmUtils.dll' => amutils(EXPECTED), 'A.exe' => program('Aveyond', [player])[0, 680], 'B.exe' => player),
+  security_code(
+    'AmUtils.dll' => amutils(EXPECTED), 'A.exe' => program('Aveyond', [player])[0, 680], 'B.exe' => player
+  ),
   1,
   'a program file that ends inside its resources does not stop the check'
 )
