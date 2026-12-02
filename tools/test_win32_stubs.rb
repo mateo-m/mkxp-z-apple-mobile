@@ -619,6 +619,16 @@ assert_eq(Win32API.new('Kernel32', 'GetCommandLineW', '', 'p').call, 0, 'GetComm
   assert_eq(spi.call(0x30, 0, buffer, 0), 0, 'SPI_GETWORKAREA refuses a buffer that is not a RECT')
 end
 
+# A game can keep a Win32API object in a constant with the name of the
+# function, and then ask for the same function again.
+Object.const_set(:ShellExecute, Win32API.new('shell32', 'ShellExecute', 'LPPPPL', 'L'))
+assert_eq(
+  Win32API.new('shell32', 'ShellExecute', 'LPPPPL', 'L').call(0, 'open', 'x', 0, 0, 1),
+  0,
+  'a game constant with the name of a function is not taken as its stand-in'
+)
+Object.send(:remove_const, :ShellExecute)
+
 old_block = Win32API_Impl::FakeHeap.alloc('old block')
 prev_verbose = $VERBOSE
 $VERBOSE = nil
@@ -655,11 +665,17 @@ ENV['USERPROFILE'] = "/#{'a' * 259}"
 documents = ' ' * 260
 assert_eq(
   Win32API.new('shell32.dll', 'SHGetFolderPath', %w[P I P I P], 'I').call(0, 0x23, 0, 0, documents),
-  0x80004005,
+  -0x7FFFBFFB,
   'SHGetFolderPath fails for a save folder that does not fit in the buffer'
 )
 assert_eq(documents, ' ' * 260, 'SHGetFolderPath writes nothing when the save folder does not fit')
 ENV['USERPROFILE'] = profile
+documents = ' ' * (ENV['USERPROFILE'].chomp('/').bytesize)
+assert_eq(
+  Win32API.new('shell32.dll', 'SHGetFolderPath', %w[P I P I P], 'I').call(0, 0x23, 0, 0, documents),
+  -0x7FFFBFFB,
+  'SHGetFolderPath fails for a buffer with no room for the end of the path'
+)
 
 logged = []
 System.define_singleton_method(:puts) { |*args| logged << args.join }
@@ -671,4 +687,4 @@ assert_eq(logged, ['[Win32API] [nosuch:Missing] []'], 'a missing call logs once,
 Win32API.new('nosuch', 'Other', '', '').call
 assert_eq(logged.last, '[Win32API] [nosuch:Other] []', 'another missing call logs too')
 
-test_passed('test_win32_stubs', 128)
+test_passed('test_win32_stubs', 130)

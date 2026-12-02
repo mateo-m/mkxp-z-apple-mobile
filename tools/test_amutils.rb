@@ -159,4 +159,20 @@ assert_eq(
   'a broken AmUtils.dll fails'
 )
 
-test_passed('test_amutils', 10)
+looping = [0, 0, 0, 0, 0, 80].pack('VVvvvv') + ([10, 0x80000000].pack('VV') * 80)
+assert_eq(
+  security_code('AmUtils.dll' => amutils(EXPECTED), 'A.exe' => build_pe(looping, looping.length), 'B.exe' => player),
+  1,
+  'a resource tree that points back at itself does not stop the check'
+)
+
+Dir.mktmpdir('test_amutils') do |folder|
+  File.binwrite(File.join(folder, 'AmUtils.dll'), amutils(EXPECTED))
+  File.binwrite(File.join(folder, 'A.exe'), player)
+  File.chmod(0, File.join(folder, 'A.exe'))
+  File.binwrite(File.join(folder, 'B.exe'), player)
+  code = Dir.chdir(folder) { Win32API.new('AmUtils', 'GetSecurityCode', ['V'], 'I').call }
+  assert_eq(code, 1, 'a program file that cannot be read does not stop the check')
+end
+
+test_passed('test_amutils', 12)
