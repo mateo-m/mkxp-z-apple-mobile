@@ -639,6 +639,11 @@ REPORTED.clear
 %w[NoSuch NOSUCH.DLL Data\\nosuch.dll].each { |library| Win32API.new(library, 'Probe', '', '').call }
 assert_eq(REPORTED, ['nosuch:Probe'], 'a missing call reports its library and function once for each spelling')
 
+REPORTED.clear
+assert_eq(DL::CFunc.new(DL.dlopen('kernel32')['GetCurrentThreadId']).call, 1, 'DL calls the stand-in of the library it opened')
+DL::CFunc.new(DL.dlopen('gdi32.dll')['Probe']).call
+assert_eq(REPORTED, ['gdi32:Probe'], 'a missing DL call reports the library it opened')
+
 old_block = Win32API_Impl::FakeHeap.alloc('old block')
 prev_verbose = $VERBOSE
 $VERBOSE = nil
@@ -700,4 +705,4 @@ assert_eq(logged.last, '[Win32API] [nosuch:Other] []', 'another missing call log
 
 assert_eq(REPORTED.count('nosuch:Missing'), 1, "a missing call reports once under mkxp-z's Win32API")
 
-test_passed('test_win32_stubs', 137)
+test_passed('test_win32_stubs', 139)
