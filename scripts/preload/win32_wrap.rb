@@ -859,9 +859,15 @@ module Win32API_Impl
     # folder is the save folder of the game, as the Windows folder
     # variables in platform_compat.rb are.
     class SHGetFolderPath
+      E_FAIL = 0x80004005
+      MAX_PATH = 260
+
       def call(args)
-        folder = ENV['USERPROFILE'].to_s.sub(%r{[/\\]\z}, '')
-        Win32API_Impl::Kernel32.write_buffer(args[4], "#{folder}\0", 260)
+        path = "#{ENV['USERPROFILE'].to_s.sub(%r{[/\\]\z}, '')}\0"
+        buffer = args[4]
+        return E_FAIL unless buffer.is_a?(String) && path.bytesize <= [buffer.bytesize, MAX_PATH].min
+
+        Win32API_Impl::Kernel32.write_buffer(buffer, path, MAX_PATH)
         0
       end
     end
