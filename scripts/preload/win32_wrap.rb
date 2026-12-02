@@ -933,7 +933,7 @@ module Win32API_Impl
         if (target & 0x80000000).zero?
           rva, size = image[base + target, 8].unpack('VV')
           start = file_offset(image, rva)
-          entries << [entry_type, image[start, size]] if start
+          entries << [entry_type, image[start, size]] if start && start + size <= image.bytesize
         else
           entries.concat(collect_resources(image, base, target & 0x7FFFFFFF, entry_type, depth + 1))
         end

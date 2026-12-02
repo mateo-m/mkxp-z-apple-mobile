@@ -143,9 +143,14 @@ assert_eq(
   'a broken program file does not stop the check'
 )
 assert_eq(
+  security_code('AmUtils.dll' => amutils(EXPECTED), 'A.exe' => program('Aveyond', [player])[0, 680], 'B.exe' => player),
+  1,
+  'a program file that ends inside its resources does not stop the check'
+)
+assert_eq(
   security_code('AmUtils.dll' => 'MZ'.b, 'Game.exe' => player),
   0,
   'a broken AmUtils.dll fails'
 )
 
-test_passed('test_amutils', 9)
+test_passed('test_amutils', 10)
