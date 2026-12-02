@@ -854,6 +854,159 @@ module Win32API_Impl
     end
   end
 
+  module Shell32
+    # SHGetFolderPath(hwnd, csidl, token, flags, path). Each special
+    # folder is the save folder of the game, as the Windows folder
+    # variables in platform_compat.rb are.
+    class SHGetFolderPath
+      def call(args)
+        folder = ENV['USERPROFILE'].to_s.sub(%r{[/\\]\z}, '')
+        Win32API_Impl::Kernel32.write_buffer(args[4], "#{folder}\0", 260)
+        0
+      end
+    end
+    SHGetFolderPathA = SHGetFolderPath
+  end
+
+  # Reads the parts of a Windows program file that version checks use.
+  module PeImage
+    RT_VERSION = 16
+    INTERNAL_NAME_KEY = "InternalName\0".unpack('C*').pack('v*')
+
+    def self.read(path)
+      # rubocop:disable Style/FileRead -- File.binread is absent on Ruby 1.8.
+      File.open(path, 'rb', &:read)
+      # rubocop:enable Style/FileRead
+    end
+
+    def self.pe_header(image)
+      return nil unless image[0, 2] == 'MZ' && image.length >= 0x40
+
+      header = image[0x3C, 4].unpack('V').first
+      image[header, 4] == "PE\0\0" ? header : nil
+    end
+
+    def self.pe?(image)
+      !pe_header(image).nil?
+    end
+
+    def self.image_base(image)
+      image[pe_header(image) + 24 + 28, 4].unpack('V').first
+    end
+
+    def self.file_offset(image, rva)
+      header = pe_header(image)
+      count, optional_size = image[header + 6, 16].unpack('vx12v')
+      table = header + 24 + optional_size
+      count.times do |index|
+        virtual_size, address, raw_size, raw_pointer = image[table + (index * 40) + 8, 16].unpack('V4')
+        next unless rva >= address && rva < address + [virtual_size, raw_size].max
+
+        return raw_pointer + rva - address
+      end
+      nil
+    end
+
+    # Each data entry of the resource tree, as [type, bytes].
+    def self.resources(image)
+      header = pe_header(image)
+      return [] unless header
+
+      directory = header + 24 + (image[header + 24, 2].unpack('v').first == 0x20B ? 112 : 96)
+      rva = image[directory + 16, 4].unpack('V').first
+      base = rva.zero? ? nil : file_offset(image, rva)
+      return [] unless base
+
+      collect_resources(image, base, 0, nil, 0)
+    rescue StandardError
+      []
+    end
+
+    def self.collect_resources(image, base, offset, type, depth)
+      return [] if depth > 3
+
+      named, numbered = image[base + offset + 12, 4].unpack('vv')
+      entries = []
+      (named + numbered).times do |index|
+        name, target = image[base + offset + 16 + (index * 8), 8].unpack('VV')
+        entry_type = type || name
+        if (target & 0x80000000).zero?
+          rva, size = image[base + target, 8].unpack('VV')
+          start = file_offset(image, rva)
+          entries << [entry_type, image[start, size]] if start
+        else
+          entries.concat(collect_resources(image, base, target & 0x7FFFFFFF, entry_type, depth + 1))
+        end
+      end
+      entries
+    end
+
+    # The InternalName of the first string table in the version info.
+    def self.internal_name(image)
+      info = resources(image).find { |type, _bytes| type == RT_VERSION }
+      return nil unless info
+
+      blob = info[1]
+      key = blob.index(INTERNAL_NAME_KEY)
+      return nil unless key
+
+      start = (key + INTERNAL_NAME_KEY.length + 3) / 4 * 4
+      units = blob[start..-1].unpack('v*')
+      units = units[0, units.index(0) || units.length]
+      units.pack('U*')
+    rescue StandardError
+      nil
+    end
+  end
+
+  # AmUtils.dll of Amaranth Games. GetSecurityCode reads the
+  # InternalName of the program that runs the game, and returns 1 when
+  # it is the name that the DLL holds. The Aveyond launcher writes the
+  # RGSS player in its resources to a file and runs that file, so the
+  # player inside a launcher counts as a program that runs the game.
+  module AmUtils
+    # The name operand of the `mov esi, name; mov ecx, length;
+    # repe cmpsb` that compares the two names.
+    COMPARE = /\xBE(....)\xB9(....)\xF3\xA6/mn.freeze
+
+    class GetSecurityCode
+      def call(_args)
+        expected = AmUtils.expected_name
+        return 0 unless expected
+
+        AmUtils.players.any? { |image| PeImage.internal_name(image) == expected } ? 1 : 0
+      end
+    end
+
+    def self.game_files(pattern)
+      Dir.entries(Dir.pwd).select { |name| name =~ pattern && File.file?(name) }
+    end
+
+    def self.expected_name
+      dll = game_files(/\Aamutils\.dll\z/i).first
+      return nil unless dll
+
+      image = PeImage.read(dll)
+      match = COMPARE.match(image)
+      return nil unless match && PeImage.pe?(image)
+
+      address = match[1].unpack('V').first - PeImage.image_base(image)
+      length = match[2].unpack('V').first
+      start = PeImage.file_offset(image, address)
+      start ? image[start, length].sub(/\0.*\z/m, '') : nil
+    rescue StandardError
+      nil
+    end
+
+    def self.players
+      game_files(/\.exe\z/i).map do |name|
+        image = PeImage.read(name)
+        embedded = PeImage.resources(image).map { |_type, bytes| bytes }
+        [image] + embedded.select { |bytes| PeImage.pe?(bytes) }
+      end.flatten
+    end
+  end
+
   # Cross-call state for the MCI/AVI playback shim. Vinemon Sauce
   # Edition's title screen opens an AVI via Windows' MCI subsystem
   # (`mciSendString "open ... type AVIVideo alias X"` followed by

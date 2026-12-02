@@ -641,6 +641,15 @@ Graphics.update
 assert_eq($win32KeyStates, nil, "Graphics.update clears the key states under mkxp-z's wrap")
 
 
+# Aveyond builds its save folder from the My Documents folder.
+documents = ' ' * 256
+assert_eq(
+  Win32API.new('shell32.dll', 'SHGetFolderPath', %w[P I P I P], 'I').call(0, 0x23, 0, 0, documents),
+  0,
+  'SHGetFolderPath reports success'
+)
+assert_eq(documents.strip.delete("\0"), ENV['USERPROFILE'].chomp('/'), 'SHGetFolderPath gives the save folder')
+
 logged = []
 System.define_singleton_method(:puts) { |*args| logged << args.join }
 frozen = Win32API.new('nosuch', 'Missing', '', '').freeze
@@ -651,4 +660,4 @@ assert_eq(logged, ['[Win32API] [nosuch:Missing] []'], 'a missing call logs once,
 Win32API.new('nosuch', 'Other', '', '').call
 assert_eq(logged.last, '[Win32API] [nosuch:Other] []', 'another missing call logs too')
 
-test_passed('test_win32_stubs', 124)
+test_passed('test_win32_stubs', 126)
