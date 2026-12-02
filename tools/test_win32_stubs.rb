@@ -627,11 +627,7 @@ assert_eq(
   0,
   'a game constant with the name of a function is not taken as its stand-in'
 )
-assert_eq(
-  Win32API.new('shell32', 'ShellExecute', 'LPPPPL', 'L').Call(0, 'open', 'x', 0, 0, 1),
-  0,
-  'Win32API#Call works as Win32API#call'
-)
+assert_eq(Win32API.new('user32', 'GetSystemMetrics', 'I', 'I').Call(0), 512, 'Win32API#Call works as Win32API#call')
 Object.send(:remove_const, :ShellExecute)
 
 old_block = Win32API_Impl::FakeHeap.alloc('old block')
@@ -651,6 +647,7 @@ $VERBOSE = prev_verbose
 
 assert_eq(Win32API.new('kernel32', 'LoadLibrary', 'p', 'l').call('gif.dll'), 0, "a call with no stand-in returns 0 under mkxp-z's Win32API")
 assert_eq(Win32API.new('user32', 'GetSystemMetrics', 'I', 'I').call(0), 512, "a stand-in still answers under mkxp-z's Win32API")
+assert_eq(Win32API.new('user32', 'GetSystemMetrics', 'I', 'I').Call(0), 512, "Win32API#Call works under mkxp-z's Win32API")
 $win32KeyStates = [true]
 Graphics.update
 assert_eq($win32KeyStates, nil, "Graphics.update clears the key states under mkxp-z's wrap")
@@ -692,4 +689,4 @@ assert_eq(logged, ['[Win32API] [nosuch:Missing] []'], 'a missing call logs once,
 Win32API.new('nosuch', 'Other', '', '').call
 assert_eq(logged.last, '[Win32API] [nosuch:Other] []', 'another missing call logs too')
 
-test_passed('test_win32_stubs', 131)
+test_passed('test_win32_stubs', 132)

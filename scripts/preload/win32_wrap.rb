@@ -855,8 +855,7 @@ module Win32API_Impl
   end
 
   module Shell32
-    # Each special folder is the save folder of the game, as the
-    # Windows folder variables in platform_compat.rb are.
+    # Each special folder is the save folder of the game.
     class SHGetFolderPath
       # 0x80004005 as the signed 32-bit value that Windows returns.
       E_FAIL = -0x7FFFBFFB
@@ -891,10 +890,6 @@ module Win32API_Impl
       image[header, 4] == "PE\0\0" ? header : nil
     end
 
-    def self.pe?(image)
-      !find_pe_header(image).nil?
-    end
-
     def self.read_image_base(image)
       image[find_pe_header(image) + 24 + 28, 4].unpack('V').first
     end
@@ -912,7 +907,6 @@ module Win32API_Impl
       nil
     end
 
-    # Each data entry of the resource tree, as [type, bytes].
     def self.read_resources(image)
       header = find_pe_header(image)
       return [] unless header
@@ -928,17 +922,19 @@ module Win32API_Impl
     end
 
     # A directory entry can point back at a directory that the walk
-    # already read, so the walk reads each directory once.
+    # already read. Each entry takes 8 bytes of the file, so a tree
+    # with more entries than that reads some parts again, and the walk
+    # stops there.
     def self.collect_resources(image, base)
       entries = []
-      seen = {}
+      budget = image.bytesize / 8
       queue = [[0, nil]]
       until queue.empty?
         offset, type = queue.shift
-        next if seen[offset]
-
-        seen[offset] = true
         named, numbered = image[base + offset + 12, 4].unpack('vv')
+        budget -= named + numbered
+        break if budget < 0
+
         (named + numbered).times do |index|
           name, target = image[base + offset + 16 + (index * 8), 8].unpack('VV')
           if (target & 0x80000000).zero?
@@ -974,11 +970,11 @@ module Win32API_Impl
     end
   end
 
-  # GetSecurityCode reads the
-  # InternalName of the program that runs the game, and returns 1 when
-  # it is the name that the DLL holds. The Aveyond launcher writes the
-  # RGSS player in its resources to a file and runs that file, so the
-  # player inside a launcher counts as a program that runs the game.
+  # GetSecurityCode reads the InternalName of the program that runs
+  # the game, and returns 1 when it is the name that the DLL holds. The
+  # Aveyond launcher writes the RGSS player in its resources to a file
+  # and runs that file, so the player inside a launcher counts as a
+  # program that runs the game.
   module AmUtils
     # The name operand of the `mov esi, name; mov ecx, length;
     # repe cmpsb` that compares the two names.
@@ -1004,7 +1000,7 @@ module Win32API_Impl
 
       image = PeImage.read(dll)
       match = COMPARE.match(image)
-      return nil unless match && PeImage.pe?(image)
+      return nil unless match && PeImage.find_pe_header(image)
 
       address = match[1].unpack('V').first - PeImage.read_image_base(image)
       length = match[2].unpack('V').first
@@ -1946,12 +1942,18 @@ class Win32API
     dll = dll.sub(%r{\A(?:.*[/\\])?lib([^/\\]+)\.(?:so|dylib)\z}i, '\1')
     dll = kappatalize(dll.chomp('.dll'))
     func = kappatalize(func)
-    # const_defined? on a module also finds the game's own top-level
-    # constants, such as a Win32API object kept as `ShellExecute`.
-    return unless Win32API_Impl.constants.map(&:to_s).include?(dll)
+    return unless Win32API.defines?(Win32API_Impl, dll)
 
     dll_impl = Win32API_Impl.const_get(dll)
-    @mkxp_wrap_impl = dll_impl.const_get(func).new if dll_impl.constants.map(&:to_s).include?(func)
+    @mkxp_wrap_impl = dll_impl.const_get(func).new if Win32API.defines?(dll_impl, func)
+  end
+
+  # On Ruby 1.9 and later, const_defined? on a module also finds the
+  # game's own top-level constants, such as a Win32API object kept as
+  # `ShellExecute`. Ruby 1.8 looks only in the module, and its
+  # const_defined? takes one argument.
+  def self.defines?(mod, name)
+    RUBY_VERSION < '1.9' ? mod.const_defined?(name) : mod.const_defined?(name, false)
   end
 
   def call(*args)
