@@ -1962,4 +1962,10 @@ class Win32API
     Win32API.log_missing_once(@dll, @func, args)
     0
   end
+
+  # RGSS's Win32API has Call too, and Aveyond uses it. A method, not an
+  # alias, so that it also runs a wrap that a game puts around call.
+  def Call(*args)
+    call(*args)
+  end
 end

@@ -627,6 +627,11 @@ assert_eq(
   0,
   'a game constant with the name of a function is not taken as its stand-in'
 )
+assert_eq(
+  Win32API.new('shell32', 'ShellExecute', 'LPPPPL', 'L').Call(0, 'open', 'x', 0, 0, 1),
+  0,
+  'Win32API#Call works as Win32API#call'
+)
 Object.send(:remove_const, :ShellExecute)
 
 old_block = Win32API_Impl::FakeHeap.alloc('old block')
@@ -687,4 +692,4 @@ assert_eq(logged, ['[Win32API] [nosuch:Missing] []'], 'a missing call logs once,
 Win32API.new('nosuch', 'Other', '', '').call
 assert_eq(logged.last, '[Win32API] [nosuch:Other] []', 'another missing call logs too')
 
-test_passed('test_win32_stubs', 130)
+test_passed('test_win32_stubs', 131)
