@@ -122,6 +122,11 @@ typedef enum {
     // The engine repaired a broken value in a save that the game
     // writes or reads. The detail is the file name and the fault.
     MKXP_SAVE_REPAIRED = 1,
+    // The game called a Windows function that the engine has no copy
+    // of, once for each function in a session. The detail is
+    // "<library>:<function>", such as "amutils:GetSecurityCode". The
+    // app's other cores use 2 and 3.
+    MKXP_WINDOWS_FUNCTION_MISSING = 4,
 } MKXPSaveEvent;
 
 typedef void (*mkxp_SaveEventCallback)(MKXPSaveEvent event, const char *detail, void *userdata);

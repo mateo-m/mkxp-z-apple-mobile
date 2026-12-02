@@ -156,6 +156,7 @@ RB_METHOD(mkxpDesensitize);
 RB_METHOD(mkxpPuts);
 RB_METHOD(mkxpReportSaveLoad);
 RB_METHOD(mkxpReportSaveRepaired);
+RB_METHOD(mkxpReportWindowsFunctionMissing);
 
 RB_METHOD(mkxpPlatform);
 RB_METHOD(mkxpIsMacHost);
@@ -551,6 +552,7 @@ static void mriBindingInit() {
     _rb_define_module_function(mod, "puts", mkxpPuts);
     _rb_define_module_function(mod, "report_save_load", mkxpReportSaveLoad);
     _rb_define_module_function(mod, "report_save_repaired", mkxpReportSaveRepaired);
+    _rb_define_module_function(mod, "report_windows_function_missing", mkxpReportWindowsFunctionMissing);
     _rb_define_module_function(mod, "desensitize", mkxpDesensitize);
     _rb_define_module_function(mod, "platform", mkxpPlatform);
     
@@ -896,6 +898,15 @@ RB_METHOD(mkxpReportSaveRepaired) {
     const char *detail;
     rb_get_args(argc, argv, "z", &detail RB_ARG_END);
     mkxp_reportSaveEvent(MKXP_SAVE_REPAIRED, detail);
+    return Qnil;
+}
+
+RB_METHOD(mkxpReportWindowsFunctionMissing) {
+    RB_UNUSED_PARAM;
+
+    const char *name;
+    rb_get_args(argc, argv, "z", &name RB_ARG_END);
+    mkxp_reportSaveEvent(MKXP_WINDOWS_FUNCTION_MISSING, name);
     return Qnil;
 }
 

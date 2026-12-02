@@ -869,8 +869,9 @@ module DL
     def initialize(func, type = 'i')
       @func_name = func.to_s
       @type = type
+      library = func.respond_to?(:library) ? func.library : 'User32'
       @impl = begin
-        Win32API.new('User32', @func_name, %w[l p], 'i') if defined?(Win32API)
+        Win32API.new(library, @func_name, %w[l p], 'i') if defined?(Win32API)
       rescue StandardError
         nil
       end
@@ -902,15 +903,28 @@ module DL
     GetCurrentProcess SetPriorityClass
   ].freeze
 
+  # Real DL gives an address, and CFunc finds the library from it.
+  # Keep the library with the name, so that CFunc calls the stand-in
+  # of that library.
+  class Function < String
+    attr_reader :library
+
+    def initialize(library, name)
+      super(name)
+      @library = library
+    end
+  end
+
   def self.dlopen(lib = '')
-    name = lib.to_s.downcase
+    library = lib.to_s.empty? ? 'User32' : lib.to_s
+    name = library.downcase
     table = case name
             when /user32/   then USER32_FUNCS
             when /kernel32/ then KERNEL32_FUNCS
             else []
             end
-    h = Hash.new { |_, k| k.to_s } # unknown keys echo their own name
-    table.each { |fn| h[fn] = fn }
+    h = Hash.new { |_, k| Function.new(library, k.to_s) } # unknown keys echo their own name
+    table.each { |fn| h[fn] = Function.new(library, fn) }
     h
   end
 
