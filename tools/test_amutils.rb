@@ -109,6 +109,9 @@ end
 
 EXPECTED = 'AV1BB12152006RRGGS'.b
 player = program(EXPECTED)
+# The check reads the smallest program file first. A broken file next
+# to this one is read before it.
+large_player = player + ("\0" * 65_536)
 
 assert_eq(
   security_code('AmUtils.dll' => amutils(EXPECTED), 'Aveyond.exe' => program('Aveyond', [player])),
@@ -142,13 +145,13 @@ assert_eq(
 )
 assert_eq(security_code('Game.exe' => player), 0, 'a game folder with no AmUtils.dll fails')
 assert_eq(
-  security_code('AmUtils.dll' => amutils(EXPECTED), 'Broken.exe' => "MZ#{"\xFF" * 99}".b, 'A.exe' => player),
+  security_code('AmUtils.dll' => amutils(EXPECTED), 'Broken.exe' => "MZ#{"\xFF" * 99}".b, 'A.exe' => large_player),
   1,
   'a broken program file does not stop the check'
 )
 assert_eq(
   security_code(
-    'AmUtils.dll' => amutils(EXPECTED), 'A.exe' => program('Aveyond', [player])[0, 680], 'B.exe' => player
+    'AmUtils.dll' => amutils(EXPECTED), 'A.exe' => program('Aveyond', [player])[0, 680], 'B.exe' => large_player
   ),
   1,
   'a program file that ends inside its resources does not stop the check'
@@ -161,7 +164,7 @@ assert_eq(
 
 looping = [0, 0, 0, 0, 0, 80].pack('VVvvvv') + ([10, 0x80000000].pack('VV') * 80)
 assert_eq(
-  security_code('AmUtils.dll' => amutils(EXPECTED), 'A.exe' => build_pe(looping, looping.length), 'B.exe' => player),
+  security_code('AmUtils.dll' => amutils(EXPECTED), 'A.exe' => build_pe(looping, looping.length), 'B.exe' => large_player),
   1,
   'a resource tree that points back at itself does not stop the check'
 )
@@ -170,7 +173,7 @@ Dir.mktmpdir('test_amutils') do |folder|
   File.binwrite(File.join(folder, 'AmUtils.dll'), amutils(EXPECTED))
   File.binwrite(File.join(folder, 'A.exe'), player)
   File.chmod(0, File.join(folder, 'A.exe'))
-  File.binwrite(File.join(folder, 'B.exe'), player)
+  File.binwrite(File.join(folder, 'B.exe'), large_player)
   code = Dir.chdir(folder) { Win32API.new('AmUtils', 'GetSecurityCode', ['V'], 'I').call }
   assert_eq(code, 1, 'a program file that cannot be read does not stop the check')
 end
