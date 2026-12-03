@@ -35,6 +35,18 @@ index 61c931e..4bd4d66 100644
      }
  }
  
+diff --git a/src/video/uikit/SDL_uikitmodes.m b/src/video/uikit/SDL_uikitmodes.m
+index e60badaec..8b54c1a38 100644
+--- a/src/video/uikit/SDL_uikitmodes.m
++++ b/src/video/uikit/SDL_uikitmodes.m
+@@ -340,6 +340,7 @@ void UIKit_DelDisplay(UIScreen *uiscreen)
+ 
+         if (data && data.uiscreen == uiscreen) {
+             CFRelease(SDL_GetDisplayDriverData(i));
++            SDL_GetDisplay(i)->driverdata = NULL;
+             SDL_DelVideoDisplay(i);
+             return;
+         }
 diff --git a/src/video/uikit/SDL_uikitopengles.m b/src/video/uikit/SDL_uikitopengles.m
 index e0e7b5b38..e271b9306 100644
 --- a/src/video/uikit/SDL_uikitopengles.m
