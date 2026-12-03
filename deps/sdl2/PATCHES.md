@@ -39,9 +39,9 @@ tip. The build applies more iOS fixes from `deps/sdl2/` with
   `SDL_OpenURL` did nothing (libsdl-org/SDL#11728). The calling
   thread waits for the answer of iOS, because a process that ended
   right after the call lost the link
-- Clear the display data after SDL releases a disconnected `UIScreen`,
-  so `SDL_DelVideoDisplay` does not free it a second time. The crash
-  occurred when the screen was not the last display
+- Clear the display data after `UIKit_DelDisplay` releases it, so
+  `SDL_DelVideoDisplay` does not free it a second time. The app
+  crashed when the disconnected screen was not the last display
   (libsdl-org/SDL 934d6954e2)
 
 The first three change `SDL_uikitopengles.m` and
