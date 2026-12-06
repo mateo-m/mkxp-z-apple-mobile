@@ -31,8 +31,10 @@ module MKXPScriptFolder
     to_i to_s upcase
   ].freeze
   UNSAFE_NODES = %w[
-    DEFN DEFS CLASS MODULE SCLASS ALIAS VALIAS UNDEF XSTR DXSTR BLOCK_PASS SUPER ZSUPER GASGN
+    DEFN DEFS CLASS MODULE SCLASS ALIAS VALIAS UNDEF XSTR DXSTR BLOCK_PASS SUPER ZSUPER GASGN COLON3
   ].freeze
+  SAFE_CONSTANTS = %w[Dir File ScriptError StandardError Encoding].freeze
+  SAFE_GLOBALS = %w[$! $RGSS_SCRIPTS].freeze
 
   # Returns nil when the section at index is not that loader.
   def self.expand(scripts, index)
@@ -97,20 +99,42 @@ module MKXPScriptFolder
     nodes.select { |node| node && node.type == :DEFN }
   end
 
-  # A block on new can change self, so its eval misses FileList#eval.
   def self.safe?(node, own_methods, parent = nil)
     return true unless node.is_a?(RubyVM::AbstractSyntaxTree::Node)
-    return false if UNSAFE_NODES.include?(node.type.to_s)
+    return false unless safe_node?(node, own_methods, parent)
 
-    case node.type
-    when :CALL, :QCALL, :OPCALL, :ATTRASGN
-      name = node.children[1].to_s
-      return false unless SAFE_CALLS.include?(name) && !(name == 'new' && parent == :ITER)
-    when :FCALL, :VCALL
-      name = node.children[0]
-      return false unless %w[eval raise].include?(name.to_s) || own_methods.include?(name)
-    end
     node.children.all? { |child| safe?(child, own_methods, node.type) }
+  end
+
+  def self.safe_node?(node, own_methods, parent)
+    name = node.children[0].to_s
+    case node.type
+    when :CALL, :QCALL, :OPCALL, :ATTRASGN then safe_call?(node.children[1].to_s, node.children[2], parent)
+    when :FCALL, :VCALL then %w[eval raise].include?(name) || own_methods.include?(node.children[0])
+    when :CONST then SAFE_CONSTANTS.include?(name)
+    when :GVAR then SAFE_GLOBALS.include?(name)
+    else !UNSAFE_NODES.include?(node.type.to_s)
+    end
+  end
+
+  # A block on new can change self, so its eval misses FileList#eval.
+  def self.safe_call?(name, args, parent)
+    return false unless SAFE_CALLS.include?(name)
+    return false if name == 'new' && parent == :ITER
+
+    !%w[open new].include?(name) || read_only?(args)
+  end
+
+  # File.open and File.new truncate a file in a write mode.
+  def self.read_only?(args)
+    return true if args.nil?
+    return false unless args.type == :LIST
+
+    items = args.children.compact
+    return true if items.size <= 1
+
+    mode = items[1]
+    items.size == 2 && mode.type == :STR && %w[r rb].include?(mode.children[0])
   end
 
   class FileList
@@ -121,6 +145,8 @@ module MKXPScriptFolder
     end
 
     def eval(code, _binding = nil, name = '', *_line)
+      raise TypeError, 'the code to eval is not a String' unless code.is_a?(String)
+
       @sections << [0, name.to_s.dup, '', code.dup]
     end
   end

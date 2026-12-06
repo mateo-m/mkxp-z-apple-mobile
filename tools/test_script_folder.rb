@@ -299,6 +299,18 @@ def assert_loader_with_other_eval_runs_no_file
   global = ALL_FILES_LOADER.sub('eval(code, nil, f)', '$set_in_split = true')
   MKXPScriptFolder.expand([section('Main', "#{global}#{CALL}")], 0)
   assert_eq($set_in_split, false, 'a loader that sets a global variable')
+
+  writer = ALL_FILES_LOADER.sub('eval(code, nil, f)', 'File.open(path + "/" + f, "w") { |w| w << "x" }')
+  MKXPScriptFolder.expand([section('Main', "#{writer}#{CALL}")], 0)
+  assert_eq(File.read('Data/Scripts/001_a.rb'), '$ran_in_split = true', 'a loader that opens a file to write')
+
+  path_change = ALL_FILES_LOADER.sub('eval(code, nil, f)', '$LOAD_PATH << path')
+  MKXPScriptFolder.expand([section('Main', "#{path_change}#{CALL}")], 0)
+  assert_eq($LOAD_PATH.include?('Data/Scripts'), false, 'a loader that changes the load path')
+
+  no_code = ALL_FILES_LOADER.sub('eval(code, nil, f)', 'eval(nil, nil, f)')
+  out = MKXPScriptFolder.expand([section('Main', "#{no_code}#{CALL}")], 0)
+  assert_eq(out && out.map { |s| s[3].class }, [String, String], 'a loader that evals no code')
 end
 
 def assert_method_continues_on_the_next_line
@@ -380,4 +392,4 @@ Dir.mktmpdir do |dir|
   end
 end
 
-test_passed('script_folder', 43)
+test_passed('script_folder', 46)
