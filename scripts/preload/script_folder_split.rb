@@ -30,7 +30,9 @@ module MKXPScriptFolder
     length message new open push read reject replace select size sort sort! sort_by split start_with? sub sub!
     to_i to_s upcase
   ].freeze
-  UNSAFE_NODES = %w[DEFN DEFS CLASS MODULE SCLASS ALIAS VALIAS UNDEF XSTR DXSTR BLOCK_PASS].freeze
+  UNSAFE_NODES = %w[
+    DEFN DEFS CLASS MODULE SCLASS ALIAS VALIAS UNDEF XSTR DXSTR BLOCK_PASS SUPER ZSUPER GASGN
+  ].freeze
 
   # Returns nil when the section at index is not that loader.
   def self.expand(scripts, index)
@@ -52,9 +54,12 @@ module MKXPScriptFolder
 
     definitions = top_level_definitions(code)
     names = definitions.map { |node| node.children[0] }
-    return [] if names.include?(:eval) || !definitions.all? { |node| safe?(node.children[1], names) }
-
     loader = FileList.new
+    # A method of the section with the name of a method of FileList
+    # replaces that method, for example eval or sections.
+    return [] if names.any? { |name| loader.respond_to?(name, true) }
+    return [] unless definitions.all? { |node| safe?(node.children[1], names) }
+
     define_methods(loader, code, definitions)
     loader.load_scripts_from_folder('Data/Scripts')
     loader.sections

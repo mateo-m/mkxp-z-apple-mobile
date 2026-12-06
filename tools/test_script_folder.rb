@@ -285,6 +285,20 @@ def assert_loader_with_other_eval_runs_no_file
   own_eval = "def eval(code, *)\n  Kernel.eval(code)\nend\n#{ALL_FILES_LOADER}"
   out = MKXPScriptFolder.expand([section('Main', "#{own_eval}#{CALL}")], 0)
   assert_eq([$ran_in_split, out && out.map { |s| s[1] }], [false, %w[Main 001_a.rb]], 'a section that defines eval')
+
+  own_instance_eval = "def instance_eval(*)\n  super(File.read('Data/Scripts/001_a.rb'))\nend\n#{ALL_FILES_LOADER}"
+  out = MKXPScriptFolder.expand([section('Main', "#{own_instance_eval}#{CALL}")], 0)
+  assert_eq([$ran_in_split, out && out.map { |s| s[1] }], [false, %w[Main 001_a.rb]],
+            'a section that defines instance_eval')
+
+  own_sections = "def sections\n  ['x']\nend\n#{ALL_FILES_LOADER}"
+  out = MKXPScriptFolder.expand([section('Main', "#{own_sections}#{CALL}")], 0)
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a section that defines sections')
+
+  $set_in_split = false
+  global = ALL_FILES_LOADER.sub('eval(code, nil, f)', '$set_in_split = true')
+  MKXPScriptFolder.expand([section('Main', "#{global}#{CALL}")], 0)
+  assert_eq($set_in_split, false, 'a loader that sets a global variable')
 end
 
 def assert_method_continues_on_the_next_line
@@ -366,4 +380,4 @@ Dir.mktmpdir do |dir|
   end
 end
 
-test_passed('script_folder', 40)
+test_passed('script_folder', 43)
