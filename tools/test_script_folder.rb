@@ -336,6 +336,11 @@ def assert_loader_with_other_eval_runs_no_file
   out = MKXPScriptFolder.expand([section('Main', "#{recursive}#{CALL}")], 0)
   assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a loader that calls itself without end')
 
+  setter = ALL_FILES_LOADER.sub('eval(code, nil, f)', 'Encoding.default_internal ||= Encoding::UTF_8; eval(code, nil, f)')
+  out = MKXPScriptFolder.expand([section('Main', "#{setter}#{CALL}")], 0)
+  assert_eq([Encoding.default_internal, out && out.map { |s| s[1] }], [nil, %w[Main 001_a.rb]],
+            'a loader that sets an attribute with ||=')
+
   $RGSS_SCRIPTS = [section('Main', 'x')]
   cleaner = ALL_FILES_LOADER.sub('eval(code, nil, f)', '$RGSS_SCRIPTS.replace([]); eval(code, nil, f)')
   MKXPScriptFolder.expand([section('Main', "#{cleaner}#{CALL}")], 0)
@@ -425,4 +430,4 @@ Dir.mktmpdir do |dir|
   end
 end
 
-test_passed('script_folder', 54)
+test_passed('script_folder', 55)
