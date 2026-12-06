@@ -250,6 +250,16 @@ def assert_loader_that_cannot_run_takes_the_rb_files
   assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a loader that gives no file')
 end
 
+def assert_loader_keeps_the_encoding_of_the_section
+  FileUtils.rm_rf('Data/Scripts')
+  write('Data/Scripts/001_a.rb', 'a')
+  write('Data/Scripts/002_b.txt', 'b')
+
+  binary = ALL_FILES_LOADER.sub('eval(code, nil, f)', "eval(code, nil, f) if 'é'.encoding == Encoding::ASCII_8BIT")
+  out = MKXPScriptFolder.expand([section('Main', "# encoding: ASCII-8BIT\n#{binary}#{CALL}")], 0)
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb 002_b.txt], 'a loader in a section with an encoding line')
+end
+
 def assert_loader_with_other_eval_runs_no_file
   FileUtils.rm_rf('Data/Scripts')
   write('Data/Scripts/001_a.rb', '$ran_in_split = true')
@@ -336,9 +346,10 @@ Dir.mktmpdir do |dir|
     assert_loader_in_a_string_does_not_drop_the_files
     assert_loader_that_cannot_run_takes_the_rb_files
     assert_loader_with_other_eval_runs_no_file
+    assert_loader_keeps_the_encoding_of_the_section
     assert_extractor_shape
     assert_no_split
   end
 end
 
-test_passed('script_folder', 36)
+test_passed('script_folder', 37)

@@ -71,14 +71,16 @@ module MKXPScriptFolder
   end
 
   # Node#source of Ruby 3.1 cuts characters at byte columns, so this
-  # cuts the bytes itself.
+  # cuts the bytes itself. Each cut keeps the encoding line of the
+  # section, because the engine adds one to some sections.
   def self.define_methods(target, code, definitions)
+    encoding_line = code.b[/\A(?:#![^\n]*\n)?(#[^\n]*coding[:=][^\n]*\n)/, 1]
     line_starts = [0]
     code.each_line { |line| line_starts << (line_starts.last + line.bytesize) }
     definitions.each do |node|
       from = line_starts[node.first_lineno - 1] + node.first_column
       to = line_starts[node.last_lineno - 1] + node.last_column
-      target.instance_eval(code.byteslice(from, to - from))
+      target.instance_eval(encoding_line.to_s + code.byteslice(from, to - from))
     end
   end
 
