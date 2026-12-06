@@ -211,13 +211,15 @@ tools/run-engine-tests.sh --suite legacy_methods_off.rb --ruby 31
 ## Script folder
 
 `script-folder/` is a game whose one `Scripts.rxdata` section evals
-every `.rb` file of `Data/Scripts`, the way the Essentials v21 script
+the files of `Data/Scripts`, the way the Essentials v21 script
 extractor leaves a game. The last of those files runs the game, so
 the engine splits that section into one section per file and runs the
 postloads before the last one. The suite checks that the postloads
-see the classes of `Data/Scripts`, that only the `.rb` files outside
-dot folders run, in the order of the loader, and that `$RGSS_SCRIPTS`
-still holds the sections of `Scripts.rxdata`:
+see the classes of `Data/Scripts`, that only the files that the
+game's loader takes run, in its order, that a `.txt` file replaces a
+method of an earlier `.rb` file, and that `$RGSS_SCRIPTS` still holds
+the sections of `Scripts.rxdata`. Ruby 1.8 and 1.9 have no parser API,
+so there the split takes only the `.rb` files:
 
 ```sh
 ruby tests/script-folder/pack_scripts.rb
