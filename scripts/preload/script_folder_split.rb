@@ -14,17 +14,13 @@
 # game's own loader, with an eval that keeps each file instead of
 # running it. The loader can call other methods of the section, so the
 # split defines each top-level method of the section, with the bounds
-# that the Ruby parser gives. Ruby 1.8 and 1.9 have no parser API, so
-# there the split takes the first end after a def that parses. The
-# loader can need a constant or a syntax change that only the run of
-# the game gives. When the loader fails or gives no file, the split
-# takes the .rb files.
+# that the Ruby parser gives. The loader can need a constant or a
+# syntax change that only the run of the game gives. When the loader
+# fails or gives no file, and on Ruby 1.8 and 1.9, which have no parser
+# API, the split takes the .rb files.
 module MKXPScriptFolder
   CALL = %r{^[ \t]*load_scripts_from_folder\([ \t]*(["'])Data/Scripts\1[ \t]*\)[ \t]*\r?$}.freeze
   DEFINITION = /^[ \t]*def load_scripts_from_folder\b/.freeze
-  DEF = /^[ \t]*def[ \t]/.freeze
-  END_WORD = /\bend\b/.freeze
-  BLOCK_COMMENT = /^=begin\b.*?^=end\b/m.freeze
 
   # Returns nil when the section at index is not that loader.
   def self.expand(scripts, index)
@@ -42,12 +38,10 @@ module MKXPScriptFolder
   end
 
   def self.loader_sections(code)
+    return [] unless defined?(RubyVM::AbstractSyntaxTree)
+
     loader = FileList.new
-    if defined?(RubyVM::AbstractSyntaxTree)
-      define_parsed_methods(loader, code)
-    else
-      define_scanned_methods(loader, code.gsub(BLOCK_COMMENT, ''))
-    end
+    define_methods(loader, code)
     loader.load_scripts_from_folder('Data/Scripts')
     loader.sections
   rescue StandardError, ScriptError
@@ -66,7 +60,7 @@ module MKXPScriptFolder
 
   # Node#source of Ruby 3.1 cuts characters at byte columns, so this
   # cuts the bytes itself.
-  def self.define_parsed_methods(target, code)
+  def self.define_methods(target, code)
     line_starts = [0]
     code.each_line { |line| line_starts << (line_starts.last + line.bytesize) }
     body = RubyVM::AbstractSyntaxTree.parse(code).children[2]
@@ -77,24 +71,6 @@ module MKXPScriptFolder
       from = line_starts[node.first_lineno - 1] + node.first_column
       to = line_starts[node.last_lineno - 1] + node.last_column
       target.instance_eval(code.byteslice(from, to - from))
-    end
-  end
-
-  def self.define_scanned_methods(target, code)
-    start = 0
-    while (start = code.index(DEF, start))
-      stop = start
-      defined = false
-      while !defined && (stop = code.index(END_WORD, stop))
-        stop += 3
-        begin
-          target.instance_eval(code[start...stop])
-          defined = true
-        rescue SyntaxError
-          nil
-        end
-      end
-      start = defined ? stop : start + 1
     end
   end
 

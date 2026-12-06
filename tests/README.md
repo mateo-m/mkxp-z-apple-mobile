@@ -218,7 +218,8 @@ postloads before the last one. The suite checks that the postloads
 see the classes of `Data/Scripts`, that only the files that the
 game's loader takes run, in its order, that a `.txt` file replaces a
 method of an earlier `.rb` file, and that `$RGSS_SCRIPTS` still holds
-the sections of `Scripts.rxdata`:
+the sections of `Scripts.rxdata`. Ruby 1.8 and 1.9 have no parser API,
+so there the split takes only the `.rb` files:
 
 ```sh
 ruby tests/script-folder/pack_scripts.rb
