@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Mateo M. Additional terms apply: see ADDITIONAL-TERMS.md.
 
-# The Main section that the Essentials v21 script extractor writes,
-# cut down to what the engine looks for. Its filter skips a plugin's
-# meta.txt, as Relict needs, and takes other .txt files, as Pokémon
-# Unbreakable Ties needs.
+# A Main section in the shape that the Essentials v21 script extractor
+# writes. Its filter skips a plugin's meta.txt, as Relict needs, and
+# takes other .txt files, as Pokémon Unbreakable Ties needs.
 
 def script_folder_loader_ready?
   true

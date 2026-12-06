@@ -114,6 +114,63 @@ def assert_text_file_runs_when_the_loader_takes_it
   assert_eq(game.message_source, 'txt', 'the .txt file replaces the method of the .rb file')
 end
 
+def assert_loader_ends_where_ruby_ends_it
+  FileUtils.rm_rf('Data/Scripts')
+  write('Data/Scripts/001_a.rb', 'a')
+  write('Data/Scripts/002_b.txt', 'b')
+
+  loader = <<~LOADER
+    def load_scripts_from_folder(path)
+    Dir.entries(path).sort.each do |f|
+    next if f.start_with?('.')
+    eval(File.read("\#{path}/\#{f}"), nil, f)
+    end
+    end
+  LOADER
+  out = MKXPScriptFolder.expand([section('Main', "#{loader}#{CALL}")], 0)
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb 002_b.txt], 'a loader whose blocks end at the column of def')
+end
+
+def assert_loader_calls_other_methods
+  FileUtils.rm_rf('Data/Scripts')
+  write('Data/Scripts/001_a.rb', 'a')
+  write('Data/Scripts/meta.txt', 'not ruby')
+
+  loader = <<~LOADER
+    def script_file?(f) f != 'meta.txt' end
+    $started = true
+    def load_scripts_from_folder(path)
+      Dir.entries(path).sort.each do |f|
+        eval(File.read("\#{path}/\#{f}"), nil, f) if script_file?(f) && !f.start_with?('.')
+      end
+    end
+  LOADER
+  $started = false
+  out = MKXPScriptFolder.expand([section('Main', "#{loader}#{CALL}")], 0)
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a loader that calls another method of the section')
+  assert_eq($started, false, 'the split runs no other code of the section')
+end
+
+def assert_section_keeps_its_own_name_and_code
+  FileUtils.rm_rf('Data/Scripts')
+  write('Data/Scripts/001_a.rb', 'a')
+  write('Data/Scripts/002_b.rb', 'b')
+
+  loader = <<~LOADER
+    def load_scripts_from_folder(path)
+      code = ''
+      Dir.entries(path).sort.each do |f|
+        next if f.start_with?('.')
+        code.replace(File.read("\#{path}/\#{f}"))
+        eval(code, nil, nil)
+      end
+    end
+  LOADER
+  out = MKXPScriptFolder.expand([section('Main', "#{loader}#{CALL}")], 0)
+  assert_eq(out && out.drop(1).map { |s| s[3] }, %w[a b], 'a loader that reuses one string')
+  assert_eq(out.drop(1).map { |s| s[1] }, ['', ''], 'a loader that gives no file name')
+end
+
 def assert_loader_filter_decides
   FileUtils.rm_rf('Data/Scripts')
   write('Data/Scripts/.hidden.rb', 'hidden file')
@@ -157,9 +214,12 @@ Dir.mktmpdir do |dir|
     assert_order_and_shape
     assert_text_file_runs_when_the_loader_takes_it
     assert_loader_filter_decides
+    assert_loader_ends_where_ruby_ends_it
+    assert_loader_calls_other_methods
+    assert_section_keeps_its_own_name_and_code
     assert_extractor_shape
     assert_no_split
   end
 end
 
-test_passed('script_folder', 17)
+test_passed('script_folder', 22)

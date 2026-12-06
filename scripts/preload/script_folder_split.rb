@@ -12,10 +12,13 @@
 # is not Ruby next to its plugin scripts, and Pokémon Unbreakable Ties
 # evals .txt files that replace its .rb files. So the split runs the
 # game's own loader, with an eval that keeps each file instead of
-# running it.
+# running it. The loader can call other methods of the section, so the
+# split defines each method of the section. Indentation does not show
+# where a method ends, so the split takes the first end that parses.
 module MKXPScriptFolder
   CALL = %r{^[ \t]*load_scripts_from_folder\([ \t]*(["'])Data/Scripts\1[ \t]*\)[ \t]*\r?$}.freeze
-  DEFINITION = /^([ \t]*)def load_scripts_from_folder\b.*?^\1end\b/m.freeze
+  DEF = /^[ \t]*def[ \t]/.freeze
+  END_WORD = /\bend\b/.freeze
 
   # Returns nil when the section at index is not that loader.
   def self.expand(scripts, index)
@@ -23,19 +26,34 @@ module MKXPScriptFolder
     return nil unless main.is_a?(Array) && main[3].is_a?(String)
 
     code = main[3]
-    definition = code[DEFINITION]
-    return nil unless definition && code =~ CALL
+    return nil unless code =~ CALL
 
+    loader = FileList.new
+    define_methods(loader, code)
+    return nil unless loader.respond_to?(:load_scripts_from_folder)
+
+    loader.load_scripts_from_folder('Data/Scripts')
     main = main.dup
     main[3] = code.sub(CALL, '')
-    scripts[0, index] + [main] + sections_of(definition) + scripts[(index + 1)..-1]
+    scripts[0, index] + [main] + loader.sections + scripts[(index + 1)..-1]
   end
 
-  def self.sections_of(definition)
-    loader = FileList.new
-    loader.instance_eval(definition)
-    loader.load_scripts_from_folder('Data/Scripts')
-    loader.sections
+  def self.define_methods(target, code)
+    start = 0
+    while (start = code.index(DEF, start))
+      stop = start
+      defined = false
+      while !defined && (stop = code.index(END_WORD, stop))
+        stop += 3
+        begin
+          target.instance_eval(code[start...stop])
+          defined = true
+        rescue SyntaxError
+          nil
+        end
+      end
+      start = defined ? stop : start + 1
+    end
   end
 
   class FileList
@@ -46,7 +64,7 @@ module MKXPScriptFolder
     end
 
     def eval(code, _binding = nil, name = '', *_line)
-      @sections << [0, name, '', code]
+      @sections << [0, name.to_s, '', code.dup]
     end
   end
 end
