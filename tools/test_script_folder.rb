@@ -250,6 +250,18 @@ def assert_loader_that_cannot_run_takes_the_rb_files
   assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a loader that gives no file')
 end
 
+def assert_loader_with_other_eval_runs_no_file
+  FileUtils.rm_rf('Data/Scripts')
+  write('Data/Scripts/001_a.rb', '$ran_in_split = true')
+
+  ['Kernel.eval(code, nil, f)', 'send(:eval, code, nil, f)', 'TOPLEVEL_BINDING.eval(code)'].each do |call|
+    $ran_in_split = false
+    loader = ALL_FILES_LOADER.sub('eval(code, nil, f)', call)
+    out = MKXPScriptFolder.expand([section('Main', "#{loader}#{CALL}")], 0)
+    assert_eq([$ran_in_split, out && out.map { |s| s[1] }], [false, %w[Main 001_a.rb]], "a loader that calls #{call}")
+  end
+end
+
 def assert_method_continues_on_the_next_line
   FileUtils.rm_rf('Data/Scripts')
   write('Data/Scripts/001_a.rb', 'a')
@@ -322,9 +334,10 @@ Dir.mktmpdir do |dir|
     assert_block_comment_is_not_a_method
     assert_loader_in_a_string_does_not_drop_the_files
     assert_loader_that_cannot_run_takes_the_rb_files
+    assert_loader_with_other_eval_runs_no_file
     assert_extractor_shape
     assert_no_split
   end
 end
 
-test_passed('script_folder', 32)
+test_passed('script_folder', 35)

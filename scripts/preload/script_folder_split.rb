@@ -15,12 +15,15 @@
 # running it. The loader can call other methods of the section, so the
 # split defines each top-level method of the section, with the bounds
 # that the Ruby parser gives. The loader can need a constant or a
-# syntax change that only the run of the game gives. When the loader
-# fails or gives no file, and on Ruby 1.8 and 1.9, which have no parser
-# API, the split takes the .rb files.
+# syntax change that only the run of the game gives, or it can run a
+# file through a call other than a plain eval. When the loader fails,
+# gives no file, or has such a call, and on Ruby 1.8 and 1.9, which have
+# no parser API, the split takes the .rb files.
 module MKXPScriptFolder
   CALL = %r{^[ \t]*load_scripts_from_folder\([ \t]*(["'])Data/Scripts\1[ \t]*\)[ \t]*\r?$}.freeze
   DEFINITION = /^[ \t]*def load_scripts_from_folder\b/.freeze
+  CODE_RUNNERS = %i[eval instance_eval instance_exec class_eval class_exec module_eval module_exec
+                    load require require_relative send __send__ public_send method define_method].freeze
 
   # Returns nil when the section at index is not that loader.
   def self.expand(scripts, index)
@@ -40,8 +43,11 @@ module MKXPScriptFolder
   def self.loader_sections(code)
     return [] unless defined?(RubyVM::AbstractSyntaxTree)
 
+    definitions = top_level_definitions(code)
+    return [] if definitions.any? { |node| runs_code_elsewhere?(node) }
+
     loader = FileList.new
-    define_methods(loader, code)
+    define_methods(loader, code, definitions)
     loader.load_scripts_from_folder('Data/Scripts')
     loader.sections
   rescue StandardError, ScriptError
@@ -60,18 +66,33 @@ module MKXPScriptFolder
 
   # Node#source of Ruby 3.1 cuts characters at byte columns, so this
   # cuts the bytes itself.
-  def self.define_methods(target, code)
+  def self.define_methods(target, code, definitions)
     line_starts = [0]
     code.each_line { |line| line_starts << (line_starts.last + line.bytesize) }
-    body = RubyVM::AbstractSyntaxTree.parse(code).children[2]
-    nodes = body && body.type == :BLOCK ? body.children : [body]
-    nodes.each do |node|
-      next unless node && node.type == :DEFN
-
+    definitions.each do |node|
       from = line_starts[node.first_lineno - 1] + node.first_column
       to = line_starts[node.last_lineno - 1] + node.last_column
       target.instance_eval(code.byteslice(from, to - from))
     end
+  end
+
+  def self.top_level_definitions(code)
+    body = RubyVM::AbstractSyntaxTree.parse(code).children[2]
+    nodes = body && body.type == :BLOCK ? body.children : [body]
+    nodes.select { |node| node && node.type == :DEFN }
+  end
+
+  # Only a plain eval reaches FileList#eval.
+  def self.runs_code_elsewhere?(node)
+    return false unless node.is_a?(RubyVM::AbstractSyntaxTree::Node)
+
+    name = case node.type
+           when :CALL, :QCALL, :OPCALL then node.children[1]
+           when :FCALL, :VCALL then node.children[0]
+           end
+    return true if CODE_RUNNERS.include?(name) && !(node.type == :FCALL && name == :eval)
+
+    node.children.any? { |child| runs_code_elsewhere?(child) }
   end
 
   class FileList
