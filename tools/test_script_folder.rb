@@ -229,7 +229,31 @@ def assert_loader_in_a_string_does_not_drop_the_files
 
   example = "EXAMPLE = <<TEXT\ndef load_scripts_from_folder(path)\nend\nTEXT\n"
   out = MKXPScriptFolder.expand([section('Main', "#{ALL_FILES_LOADER}#{example}#{CALL}")], 0)
-  assert_eq(out, nil, 'an empty loader in a heredoc')
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'an empty loader in a heredoc')
+
+  FileUtils.rm_rf('Data/Scripts/001_a.rb')
+  assert_eq(MKXPScriptFolder.expand([section('Main', "#{ALL_FILES_LOADER}#{CALL}")], 0), nil, 'a loader that gives no file')
+end
+
+def assert_method_continues_on_the_next_line
+  FileUtils.rm_rf('Data/Scripts')
+  write('Data/Scripts/001_a.rb', 'a')
+  write('Data/Scripts/meta.txt', 'not ruby')
+
+  loader = <<~LOADER
+    def script_file?(f) = !f.start_with?('é') && f
+      .end_with?('.rb')
+    $started = true
+    def load_scripts_from_folder(path)
+      Dir.entries(path).sort.each do |f|
+        eval(File.read("\#{path}/\#{f}"), nil, f) if script_file?(f)
+      end
+    end
+  LOADER
+  $started = false
+  out = MKXPScriptFolder.expand([section('Main', "#{loader}#{CALL}")], 0)
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a method that goes on after a line with an accent')
+  assert_eq($started, false, 'the split runs no code after that method')
 end
 
 def assert_loader_filter_decides
@@ -278,6 +302,7 @@ Dir.mktmpdir do |dir|
     assert_loader_ends_where_ruby_ends_it
     assert_loader_calls_other_methods
     assert_endless_method_runs_no_other_code
+    assert_method_continues_on_the_next_line
     assert_section_keeps_its_own_name_and_code
     assert_block_comment_is_not_a_method
     assert_loader_in_a_string_does_not_drop_the_files
@@ -286,4 +311,4 @@ Dir.mktmpdir do |dir|
   end
 end
 
-test_passed('script_folder', 27)
+test_passed('script_folder', 30)

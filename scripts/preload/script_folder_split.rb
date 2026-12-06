@@ -13,15 +13,15 @@
 # evals .txt files that replace its .rb files. So the split runs the
 # game's own loader, with an eval that keeps each file instead of
 # running it. The loader can call other methods of the section, so the
-# split defines each method of the section. Indentation does not show
-# where a method ends, and a method written as `def f(x) = x` has no
-# end. So the split takes the first end or line end that parses.
-# A def in a string can replace the real loader. When the loader gives
+# split defines each top-level method of the section, with the bounds
+# that the Ruby parser gives. Ruby 1.8 and 1.9 have no parser API, so
+# there the split takes the first end after a def that parses. A def
+# in a string can then replace the real loader. When the loader gives
 # no file, the split does not happen and the section runs whole.
 module MKXPScriptFolder
   CALL = %r{^[ \t]*load_scripts_from_folder\([ \t]*(["'])Data/Scripts\1[ \t]*\)[ \t]*\r?$}.freeze
   DEF = /^[ \t]*def[ \t]/.freeze
-  STOP = /\bend\b|\n/.freeze
+  END_WORD = /\bend\b/.freeze
   BLOCK_COMMENT = /^=begin\b.*?^=end\b/m.freeze
 
   # Returns nil when the section at index is not that loader.
@@ -33,7 +33,11 @@ module MKXPScriptFolder
     return nil unless code =~ CALL
 
     loader = FileList.new
-    define_methods(loader, code.gsub(BLOCK_COMMENT, ''))
+    if defined?(RubyVM::AbstractSyntaxTree)
+      define_parsed_methods(loader, code)
+    else
+      define_scanned_methods(loader, code.gsub(BLOCK_COMMENT, ''))
+    end
     return nil unless loader.respond_to?(:load_scripts_from_folder)
 
     loader.load_scripts_from_folder('Data/Scripts')
@@ -44,13 +48,29 @@ module MKXPScriptFolder
     scripts[0, index] + [main] + loader.sections + scripts[(index + 1)..-1]
   end
 
-  def self.define_methods(target, code)
+  # Node#source of Ruby 3.1 cuts characters at byte columns, so this
+  # cuts the bytes itself.
+  def self.define_parsed_methods(target, code)
+    line_starts = [0]
+    code.each_line { |line| line_starts << (line_starts.last + line.bytesize) }
+    body = RubyVM::AbstractSyntaxTree.parse(code).children[2]
+    nodes = body && body.type == :BLOCK ? body.children : [body]
+    nodes.each do |node|
+      next unless node && node.type == :DEFN
+
+      from = line_starts[node.first_lineno - 1] + node.first_column
+      to = line_starts[node.last_lineno - 1] + node.last_column
+      target.instance_eval(code.byteslice(from, to - from))
+    end
+  end
+
+  def self.define_scanned_methods(target, code)
     start = 0
     while (start = code.index(DEF, start))
       stop = start
       defined = false
-      while !defined && (stop = code.index(STOP, stop))
-        stop += code[stop, 1] == "\n" ? 1 : 3
+      while !defined && (stop = code.index(END_WORD, stop))
+        stop += 3
         begin
           target.instance_eval(code[start...stop])
           defined = true
