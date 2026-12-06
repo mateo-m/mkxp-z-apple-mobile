@@ -320,6 +320,22 @@ def assert_loader_with_other_eval_runs_no_file
   out = MKXPScriptFolder.expand([section('Main', "#{appender}#{CALL}")], 0)
   assert_eq(out && out.map(&:class), [Array, Array], 'a loader that adds to what eval returns')
 
+  waiter = ALL_FILES_LOADER.sub('eval(code, nil, f)', 'until eval(code, nil, f); end')
+  out = MKXPScriptFolder.expand([section('Main', "#{waiter}#{CALL}")], 0)
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a loader that waits for eval to return true')
+
+  grower = ALL_FILES_LOADER.sub('eval(code, nil, f)', 'files.push(f) unless eval(code, nil, f)')
+  out = MKXPScriptFolder.expand([section('Main', "#{grower}#{CALL}")], 0)
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a loader that adds files until eval returns true')
+
+  spinner = ALL_FILES_LOADER.sub('eval(code, nil, f)', 'eval(code, nil, f); while true; end')
+  out = MKXPScriptFolder.expand([section('Main', "#{spinner}#{CALL}")], 0)
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a loader with a loop that makes no call')
+
+  recursive = ALL_FILES_LOADER.sub('eval(code, nil, f)', "eval(code, nil, f); load_scripts_from_folder(path)")
+  out = MKXPScriptFolder.expand([section('Main', "#{recursive}#{CALL}")], 0)
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a loader that calls itself without end')
+
   $RGSS_SCRIPTS = [section('Main', 'x')]
   cleaner = ALL_FILES_LOADER.sub('eval(code, nil, f)', '$RGSS_SCRIPTS.replace([]); eval(code, nil, f)')
   MKXPScriptFolder.expand([section('Main', "#{cleaner}#{CALL}")], 0)
@@ -409,4 +425,4 @@ Dir.mktmpdir do |dir|
   end
 end
 
-test_passed('script_folder', 50)
+test_passed('script_folder', 54)

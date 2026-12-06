@@ -18,8 +18,9 @@
 # syntax change that only the run of the game gives. A call that the
 # game loaders do not use can run a file without the eval of the split,
 # for example Kernel.eval or an eval in a Class.new block. When the
-# loader fails, gives no file, or has such a call, and on Ruby 1.8 and
-# 1.9, which have no parser API, the split takes the .rb files.
+# loader fails, does not end, gives no file, or has such a call, and
+# on Ruby 1.8 and 1.9, which have no parser API, the split takes the
+# .rb files.
 module MKXPScriptFolder
   CALL = %r{^[ \t]*load_scripts_from_folder\([ \t]*(["'])Data/Scripts\1[ \t]*\)[ \t]*\r?$}.freeze
   DEFINITION = /^[ \t]*def load_scripts_from_folder\b/.freeze
@@ -32,10 +33,11 @@ module MKXPScriptFolder
   ].freeze
   UNSAFE_NODES = %w[
     DEFN DEFS CLASS MODULE SCLASS ALIAS VALIAS UNDEF XSTR DXSTR BLOCK_PASS SUPER ZSUPER GASGN COLON3
-    IVAR IASGN CVAR CVASGN
+    IVAR IASGN CVAR CVASGN WHILE UNTIL REDO RETRY
   ].freeze
   SAFE_CONSTANTS = %w[Dir File ScriptError StandardError Encoding].freeze
   SAFE_GLOBALS = %w[$! $RGSS_SCRIPTS].freeze
+  LOADER_STEPS = 1_000_000
 
   # Returns nil when the section at index is not that loader.
   def self.expand(scripts, index)
@@ -64,9 +66,10 @@ module MKXPScriptFolder
     return [] unless definitions.all? { |node| safe?(node.children[1], names) }
 
     define_methods(loader, code, definitions)
-    run_loader(loader)
+    return [] unless run_loader(loader)
+
     loader.sections
-  rescue StandardError, ScriptError
+  rescue StandardError, ScriptError, SystemStackError
     []
   end
 
@@ -128,10 +131,22 @@ module MKXPScriptFolder
 
   # $RGSS_SCRIPTS is the live script list of the engine. The loader of
   # Pokémon Unbreakable Ties reads it only for an error message.
+  # A loop that runs forever stops at LOADER_STEPS calls and lines. A
+  # loop with no call in it gives no trace event, so safe? refuses the
+  # loop nodes.
   def self.run_loader(loader)
     scripts = $RGSS_SCRIPTS
     $RGSS_SCRIPTS = []
-    loader.load_scripts_from_folder('Data/Scripts')
+    steps = 0
+    trace = TracePoint.new(:line, :call, :c_call, :b_call) do
+      steps += 1
+      throw(:loader_too_long) if steps > LOADER_STEPS
+    end
+    catch(:loader_too_long) do
+      trace.enable { loader.load_scripts_from_folder('Data/Scripts') }
+      return steps
+    end
+    nil
   ensure
     $RGSS_SCRIPTS = scripts
   end
