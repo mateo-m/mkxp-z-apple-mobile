@@ -154,11 +154,12 @@ EngineTest.test('a failed Marshal.dump still raises and logs the value') do
   EngineTest.assert_equal(true, [true, false].include?(System.debug_log?), 'System.debug_log? is a boolean')
 end
 
-# Each game gets the nil stubs of scripts/postload. A stub must answer
-# only a call that nil has no method for, so a game gets what RPG Maker
-# gives for each call that nil answers.
+# Each game with postloads on gets the nil stubs of scripts/postload. A
+# stub must answer only a call that nil has no method for, so a game gets
+# what RPG Maker gives for each call that nil answers.
 NIL_METHODS = nil.methods.select { |name| nil.respond_to?(name) }
 NIL_METHODS_BEFORE_STUBS = NIL_METHODS.map { |name| nil.method(name) }
+NIL_CLASS_METHODS_BEFORE_STUBS = NilClass.instance_methods(false)
 EngineTest.load_postloads(%w[nilclass_safe_stubs])
 
 EngineTest.test('the nil stubs keep each method that nil has') do
@@ -190,6 +191,12 @@ end
 
 EngineTest.test('a nil stub answers a call that nil has no method for') do
   EngineTest.assert_equal('', nil.downcase, 'nil.downcase')
+end
+
+# The next suites of the same launch run in this Ruby, and the stubs
+# change what they test: to_str turns Dir.chdir(nil) into Dir.chdir('').
+(NilClass.instance_methods(false) - NIL_CLASS_METHODS_BEFORE_STUBS).each do |name|
+  NilClass.send(:remove_method, name)
 end
 
 EngineTest.finish
