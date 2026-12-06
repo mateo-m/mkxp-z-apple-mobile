@@ -14,13 +14,14 @@
 # game's own loader, with an eval that keeps each file instead of
 # running it. The loader can call other methods of the section, so the
 # split defines each method of the section. Indentation does not show
-# where a method ends, so the split takes the first end that parses.
+# where a method ends, and a method written as `def f(x) = x` has no
+# end. So the split takes the first end or line end that parses.
 # A def in a string can replace the real loader. When the loader gives
 # no file, the split does not happen and the section runs whole.
 module MKXPScriptFolder
   CALL = %r{^[ \t]*load_scripts_from_folder\([ \t]*(["'])Data/Scripts\1[ \t]*\)[ \t]*\r?$}.freeze
   DEF = /^[ \t]*def[ \t]/.freeze
-  END_WORD = /\bend\b/.freeze
+  STOP = /\bend\b|\n/.freeze
   BLOCK_COMMENT = /^=begin\b.*?^=end\b/m.freeze
 
   # Returns nil when the section at index is not that loader.
@@ -48,8 +49,8 @@ module MKXPScriptFolder
     while (start = code.index(DEF, start))
       stop = start
       defined = false
-      while !defined && (stop = code.index(END_WORD, stop))
-        stop += 3
+      while !defined && (stop = code.index(STOP, stop))
+        stop += code[stop, 1] == "\n" ? 1 : 3
         begin
           target.instance_eval(code[start...stop])
           defined = true
