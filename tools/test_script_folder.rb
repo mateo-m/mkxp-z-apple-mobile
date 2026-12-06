@@ -311,6 +311,19 @@ def assert_loader_with_other_eval_runs_no_file
   no_code = ALL_FILES_LOADER.sub('eval(code, nil, f)', 'eval(nil, nil, f)')
   out = MKXPScriptFolder.expand([section('Main', "#{no_code}#{CALL}")], 0)
   assert_eq(out && out.map { |s| s[3].class }, [String, String], 'a loader that evals no code')
+
+  ivar = ALL_FILES_LOADER.sub('eval(code, nil, f)', '(@sections ||= []) << f; eval(code, nil, f)')
+  out = MKXPScriptFolder.expand([section('Main', "#{ivar}#{CALL}")], 0)
+  assert_eq(out && out.map(&:class), [Array, Array], 'a loader that uses the name of the record list')
+
+  $RGSS_SCRIPTS = [section('Main', 'x')]
+  cleaner = ALL_FILES_LOADER.sub('eval(code, nil, f)', '$RGSS_SCRIPTS.replace([]); eval(code, nil, f)')
+  MKXPScriptFolder.expand([section('Main', "#{cleaner}#{CALL}")], 0)
+  assert_eq($RGSS_SCRIPTS.size, 1, 'a loader that empties the script list')
+
+  truncate = ALL_FILES_LOADER.sub('eval(code, nil, f)', 'File.read(path + "/" + f, mode: "w+"); eval(code, nil, f)')
+  MKXPScriptFolder.expand([section('Main', "#{truncate}#{CALL}")], 0)
+  assert_eq(File.read('Data/Scripts/001_a.rb'), '$ran_in_split = true', 'a loader that reads a file in a write mode')
 end
 
 def assert_method_continues_on_the_next_line
@@ -392,4 +405,4 @@ Dir.mktmpdir do |dir|
   end
 end
 
-test_passed('script_folder', 46)
+test_passed('script_folder', 49)

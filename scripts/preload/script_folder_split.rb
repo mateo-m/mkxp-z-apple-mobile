@@ -32,6 +32,7 @@ module MKXPScriptFolder
   ].freeze
   UNSAFE_NODES = %w[
     DEFN DEFS CLASS MODULE SCLASS ALIAS VALIAS UNDEF XSTR DXSTR BLOCK_PASS SUPER ZSUPER GASGN COLON3
+    IVAR IASGN CVAR CVASGN
   ].freeze
   SAFE_CONSTANTS = %w[Dir File ScriptError StandardError Encoding].freeze
   SAFE_GLOBALS = %w[$! $RGSS_SCRIPTS].freeze
@@ -63,7 +64,7 @@ module MKXPScriptFolder
     return [] unless definitions.all? { |node| safe?(node.children[1], names) }
 
     define_methods(loader, code, definitions)
-    loader.load_scripts_from_folder('Data/Scripts')
+    run_loader(loader)
     loader.sections
   rescue StandardError, ScriptError
     []
@@ -122,10 +123,20 @@ module MKXPScriptFolder
     return false unless SAFE_CALLS.include?(name)
     return false if name == 'new' && parent == :ITER
 
-    !%w[open new].include?(name) || read_only?(args)
+    !%w[open new read foreach].include?(name) || read_only?(args)
   end
 
-  # File.open and File.new truncate a file in a write mode.
+  # $RGSS_SCRIPTS is the live script list of the engine. The loader of
+  # Pokémon Unbreakable Ties reads it only for an error message.
+  def self.run_loader(loader)
+    scripts = $RGSS_SCRIPTS
+    $RGSS_SCRIPTS = []
+    loader.load_scripts_from_folder('Data/Scripts')
+  ensure
+    $RGSS_SCRIPTS = scripts
+  end
+
+  # A write mode truncates the file.
   def self.read_only?(args)
     return true if args.nil?
     return false unless args.type == :LIST
