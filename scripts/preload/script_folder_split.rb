@@ -159,6 +159,7 @@ module MKXPScriptFolder
       raise TypeError, 'the code to eval is not a String' unless code.is_a?(String)
 
       @sections << [0, name.to_s.dup, '', code.dup]
+      nil
     end
   end
 end

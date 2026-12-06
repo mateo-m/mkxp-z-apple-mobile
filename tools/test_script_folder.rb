@@ -316,6 +316,10 @@ def assert_loader_with_other_eval_runs_no_file
   out = MKXPScriptFolder.expand([section('Main', "#{ivar}#{CALL}")], 0)
   assert_eq(out && out.map(&:class), [Array, Array], 'a loader that uses the name of the record list')
 
+  appender = ALL_FILES_LOADER.sub('eval(code, nil, f)', 'eval(code, nil, f) << f')
+  out = MKXPScriptFolder.expand([section('Main', "#{appender}#{CALL}")], 0)
+  assert_eq(out && out.map(&:class), [Array, Array], 'a loader that adds to what eval returns')
+
   $RGSS_SCRIPTS = [section('Main', 'x')]
   cleaner = ALL_FILES_LOADER.sub('eval(code, nil, f)', '$RGSS_SCRIPTS.replace([]); eval(code, nil, f)')
   MKXPScriptFolder.expand([section('Main', "#{cleaner}#{CALL}")], 0)
@@ -405,4 +409,4 @@ Dir.mktmpdir do |dir|
   end
 end
 
-test_passed('script_folder', 49)
+test_passed('script_folder', 50)
