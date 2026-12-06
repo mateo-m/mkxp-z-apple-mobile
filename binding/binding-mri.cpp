@@ -2335,9 +2335,9 @@ static void mriBindingExecute() {
      * Ruby, so every later frame sits below the anchor. The 2.0+
      * path above gets the same guarantee from RUBY_INIT_STACK.
      *
-     * Hardening only: the observed crash came from the direction
-     * above, not from a bad base. The log line records both against
-     * the real stack bounds. */
+     * The base pin is hardening only: the observed crash came from
+     * the direction above, not from a bad base. The log line records
+     * both against the real stack bounds. */
     {
         /* The frame address, not a local: it sits above every local
          * in this frame, so the conservative GC still scans them. */
@@ -2350,8 +2350,10 @@ static void mriBindingExecute() {
 
         /* ruby_init sized the stack check from RLIMIT_STACK (gc.c,
          * ruby_init_stack), which is the main thread's limit: 1 MB on
-         * iOS. This thread has its own, larger stack. Keep gc.c's
-         * reserve below the limit: a fifth, at most 1 MB. */
+         * iOS. This thread has its own, larger stack, and that size is
+         * the real limit. Leave gc.c's reserve past the check: a fifth
+         * of the stack, at most 1 MB. Ruby checks the depth only every
+         * 256 calls, and raising SystemStackError needs stack too. */
         size_t usable = (char *)rb_gc_stack_start - stackBottom;
         size_t reserve = std::min(usable / 5, (size_t)1024 * 1024);
         ruby_set_stack_size(usable - reserve);
