@@ -64,8 +64,11 @@ class NilClass
     false
   end
 
-  def <=>(_other)
-    0
+  # Ruby 1.8 has no Object#<=>.
+  unless nil.respond_to?(:<=>)
+    def <=>(_other)
+      0
+    end
   end
 
   def >(*_args)
@@ -150,10 +153,6 @@ class NilClass
     true
   end
 
-  def hash
-    0
-  end
-
   # `Object#id` was removed in Ruby 1.9 (use `object_id` for the
   # real value), but Pokemon Essentials forks frequently call `.id`
   # on potentially-nil receivers in feature-detect blocks like:
@@ -166,8 +165,11 @@ class NilClass
   # trigger and crashes the battle send-out animation. Returning
   # nil here mimics "no id present". The calling lookup `self[nil]`
   # then returns nil and the trigger no-ops cleanly.
-  def id
-    nil
+  # Ruby 1.8 still has Object#id.
+  unless nil.respond_to?(:id)
+    def id
+      nil
+    end
   end
 
   def imag
@@ -264,10 +266,6 @@ class NilClass
 
   def zero?
     true
-  end
-
-  def |(*_args)
-    0
   end
 
   # String methods - return "", 0, false, nil, or [] so text
@@ -429,10 +427,6 @@ class NilClass
   end
 
   def insert(*_args)
-    ''
-  end
-
-  def inspect
     ''
   end
 

@@ -156,15 +156,24 @@ module EngineTest
     resource.dispose unless resource.disposed?
   end
 
-  # A game that boots from "customScript" gets no engine preloads, so
-  # a suite loads the ones it needs from the host's asset bundle, in
-  # the order of loadEnginePreloads(). The host runs the suite from a
+  # A game that boots from "customScript" gets no engine preloads or
+  # postloads, so a suite loads the ones it needs from the host's asset
+  # bundle, in the order of loadEnginePreloads() and
+  # loadEnginePostloadsBeforeMain(). The host runs the suite from a
   # copy in Documents, and the only app bundle path Ruby can see is
   # the stdlib folder on $LOAD_PATH.
   def self.load_preloads(names)
+    load_bundled_scripts('Preload', names)
+  end
+
+  def self.load_postloads(names)
+    load_bundled_scripts('Postload', names)
+  end
+
+  def self.load_bundled_scripts(folder, names)
     app = $LOAD_PATH.map { |dir| dir[/\A.*\.app/] }.compact.first
     names.each do |name|
-      path = File.join(app, 'Assets.bundle', 'Preload', "#{name}.rb")
+      path = File.join(app, 'Assets.bundle', folder, "#{name}.rb")
       eval(File.read(path), TOPLEVEL_BINDING, name) # rubocop:disable Security/Eval
     end
   end
