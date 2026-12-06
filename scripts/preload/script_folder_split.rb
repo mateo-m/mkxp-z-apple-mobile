@@ -15,6 +15,8 @@
 # running it. The loader can call other methods of the section, so the
 # split defines each method of the section. Indentation does not show
 # where a method ends, so the split takes the first end that parses.
+# A def in a string can replace the real loader. When the loader gives
+# no file, the split does not happen and the section runs whole.
 module MKXPScriptFolder
   CALL = %r{^[ \t]*load_scripts_from_folder\([ \t]*(["'])Data/Scripts\1[ \t]*\)[ \t]*\r?$}.freeze
   DEF = /^[ \t]*def[ \t]/.freeze
@@ -34,6 +36,8 @@ module MKXPScriptFolder
     return nil unless loader.respond_to?(:load_scripts_from_folder)
 
     loader.load_scripts_from_folder('Data/Scripts')
+    return nil if loader.sections.empty?
+
     main = main.dup
     main[3] = code.sub(CALL, '')
     scripts[0, index] + [main] + loader.sections + scripts[(index + 1)..-1]

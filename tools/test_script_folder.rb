@@ -203,6 +203,15 @@ def assert_block_comment_is_not_a_method
   assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a loader in a =begin block comment')
 end
 
+def assert_loader_in_a_string_does_not_drop_the_files
+  FileUtils.rm_rf('Data/Scripts')
+  write('Data/Scripts/001_a.rb', 'a')
+
+  example = "EXAMPLE = <<TEXT\ndef load_scripts_from_folder(path)\nend\nTEXT\n"
+  out = MKXPScriptFolder.expand([section('Main', "#{ALL_FILES_LOADER}#{example}#{CALL}")], 0)
+  assert_eq(out, nil, 'an empty loader in a heredoc')
+end
+
 def assert_loader_filter_decides
   FileUtils.rm_rf('Data/Scripts')
   write('Data/Scripts/.hidden.rb', 'hidden file')
@@ -250,9 +259,10 @@ Dir.mktmpdir do |dir|
     assert_loader_calls_other_methods
     assert_section_keeps_its_own_name_and_code
     assert_block_comment_is_not_a_method
+    assert_loader_in_a_string_does_not_drop_the_files
     assert_extractor_shape
     assert_no_split
   end
 end
 
-test_passed('script_folder', 24)
+test_passed('script_folder', 25)
