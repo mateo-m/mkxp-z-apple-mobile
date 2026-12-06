@@ -12,7 +12,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('stack-depth', 1)
+EngineTest.suite('stack-depth', 2)
 
 $stack_depth = 0
 
@@ -32,6 +32,28 @@ EngineTest.test('a method recurses 8000 times') do
   end
   EngineTest.info('depth', $stack_depth)
   EngineTest.assert($stack_depth >= 8000, "stopped at #{$stack_depth} calls")
+end
+
+def stack_depth_recurse_in_block(depth)
+  [depth].each do |d|
+    begin
+      stack_depth_recurse_in_block(d + 1)
+    rescue ArgumentError
+      nil
+    end
+  end
+end
+
+# A block and a rescue put more stack between two depth checks than a
+# plain call. The error must still reach Ruby before the stack ends.
+EngineTest.test('a recursion through a block and a rescue raises SystemStackError') do
+  raised = false
+  begin
+    stack_depth_recurse_in_block(0)
+  rescue SystemStackError
+    raised = true
+  end
+  EngineTest.assert(raised, 'no SystemStackError')
 end
 
 EngineTest.finish
