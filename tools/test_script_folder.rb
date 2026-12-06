@@ -230,9 +230,24 @@ def assert_loader_in_a_string_does_not_drop_the_files
   example = "EXAMPLE = <<TEXT\ndef load_scripts_from_folder(path)\nend\nTEXT\n"
   out = MKXPScriptFolder.expand([section('Main', "#{ALL_FILES_LOADER}#{example}#{CALL}")], 0)
   assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'an empty loader in a heredoc')
+end
 
-  FileUtils.rm_rf('Data/Scripts/001_a.rb')
-  assert_eq(MKXPScriptFolder.expand([section('Main', "#{ALL_FILES_LOADER}#{CALL}")], 0), nil, 'a loader that gives no file')
+def assert_loader_that_cannot_run_takes_the_rb_files
+  FileUtils.rm_rf('Data/Scripts')
+  write('Data/Scripts/001_a.rb', 'a')
+  write('Data/Scripts/002_b.txt', 'b')
+
+  constant = "SKIP = ['meta.txt']\n#{ALL_FILES_LOADER.sub('eval(code, nil, f)', 'eval(code, nil, f) unless SKIP.include?(f)')}"
+  out = MKXPScriptFolder.expand([section('Main', "#{constant}#{CALL}")], 0)
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a loader that reads a constant of the section')
+
+  legacy = "case 1\nwhen 1: nil\nend\n#{ALL_FILES_LOADER}"
+  out = MKXPScriptFolder.expand([section('Main', "#{legacy}#{CALL}")], 0)
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a section with Ruby 1.8 syntax')
+
+  quiet = ALL_FILES_LOADER.sub('eval(code, nil, f)', 'nil')
+  out = MKXPScriptFolder.expand([section('Main', "#{quiet}#{CALL}")], 0)
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a loader that gives no file')
 end
 
 def assert_method_continues_on_the_next_line
@@ -306,9 +321,10 @@ Dir.mktmpdir do |dir|
     assert_section_keeps_its_own_name_and_code
     assert_block_comment_is_not_a_method
     assert_loader_in_a_string_does_not_drop_the_files
+    assert_loader_that_cannot_run_takes_the_rb_files
     assert_extractor_shape
     assert_no_split
   end
 end
 
-test_passed('script_folder', 30)
+test_passed('script_folder', 32)

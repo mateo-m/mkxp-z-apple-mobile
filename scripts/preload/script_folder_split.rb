@@ -15,11 +15,13 @@
 # running it. The loader can call other methods of the section, so the
 # split defines each top-level method of the section, with the bounds
 # that the Ruby parser gives. Ruby 1.8 and 1.9 have no parser API, so
-# there the split takes the first end after a def that parses. A def
-# in a string can then replace the real loader. When the loader gives
-# no file, the split does not happen and the section runs whole.
+# there the split takes the first end after a def that parses. The
+# loader can need a constant or a syntax change that only the run of
+# the game gives. When the loader fails or gives no file, the split
+# takes the .rb files.
 module MKXPScriptFolder
   CALL = %r{^[ \t]*load_scripts_from_folder\([ \t]*(["'])Data/Scripts\1[ \t]*\)[ \t]*\r?$}.freeze
+  DEFINITION = /^[ \t]*def load_scripts_from_folder\b/.freeze
   DEF = /^[ \t]*def[ \t]/.freeze
   END_WORD = /\bend\b/.freeze
   BLOCK_COMMENT = /^=begin\b.*?^=end\b/m.freeze
@@ -30,22 +32,36 @@ module MKXPScriptFolder
     return nil unless main.is_a?(Array) && main[3].is_a?(String)
 
     code = main[3]
-    return nil unless code =~ CALL
+    return nil unless code =~ DEFINITION && code =~ CALL
 
+    sections = loader_sections(code)
+    sections = sections_in('Data/Scripts') if sections.empty?
+    main = main.dup
+    main[3] = code.sub(CALL, '')
+    scripts[0, index] + [main] + sections + scripts[(index + 1)..-1]
+  end
+
+  def self.loader_sections(code)
     loader = FileList.new
     if defined?(RubyVM::AbstractSyntaxTree)
       define_parsed_methods(loader, code)
     else
       define_scanned_methods(loader, code.gsub(BLOCK_COMMENT, ''))
     end
-    return nil unless loader.respond_to?(:load_scripts_from_folder)
-
     loader.load_scripts_from_folder('Data/Scripts')
-    return nil if loader.sections.empty?
+    loader.sections
+  rescue StandardError, ScriptError
+    []
+  end
 
-    main = main.dup
-    main[3] = code.sub(CALL, '')
-    scripts[0, index] + [main] + loader.sections + scripts[(index + 1)..-1]
+  def self.sections_in(path)
+    entries = Dir.entries(path) - ['.', '..']
+    folders, files = entries.partition { |f| File.directory?("#{path}/#{f}") }
+    folders = folders.reject { |f| f =~ /^\./ }
+    files = files.grep(/\.rb$/i)
+    sections = files.sort.map { |f| [0, f, '', File.read("#{path}/#{f}")] }
+    folders.sort.each { |f| sections.concat(sections_in("#{path}/#{f}")) }
+    sections
   end
 
   # Node#source of Ruby 3.1 cuts characters at byte columns, so this
