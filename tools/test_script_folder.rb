@@ -19,7 +19,57 @@ def assert_eq(actual, expected, label)
   exit 1
 end
 
-LOADER = "def load_scripts_from_folder(path)\n  # eval each file\nend\n".freeze
+# The loader of Pokémon Unbreakable Ties 4.9.1, which evals every file.
+ALL_FILES_LOADER = <<~RUBY.freeze
+  def load_scripts_from_folder(path)
+    files   = []
+    folders = []
+    Dir.foreach(path) do |f|
+      next if f == '.' || f == '..'
+      (File.directory?(path + "/" + f)) ? folders.push(f) :  files.push(f)
+    end
+    files.sort!
+    files.each do |f|
+      code = File.open(path + "/" + f, "r") { |file| file.read }
+      begin
+        eval(code, nil, f)
+      rescue ScriptError
+        raise ScriptError.new($!.message)
+      rescue
+        $!.message.sub!($!.message, traceback_report)
+        raise_traceback_error
+      end
+    end
+    folders.sort!
+    folders.each do |folder|
+      load_scripts_from_folder(path + "/" + folder)
+    end
+  end
+RUBY
+
+RUBY_FILES_LOADER = <<~RUBY.freeze
+  def load_scripts_from_folder(path)
+    files   = []
+    folders = []
+    Dir.foreach(path) do |f|
+      next if ['.', '..'].include?(f)
+
+      if File.directory?("\#{path}/\#{f}")
+        folders.push(f) unless f =~ /^\\./
+      elsif f =~ /\\.rb$/i
+        files.push(f)
+      end
+    end
+    files.sort.each do |f|
+      eval(File.read("\#{path}/\#{f}"), nil, f)
+    end
+    folders.sort.each do |folder|
+      load_scripts_from_folder("\#{path}/\#{folder}")
+    end
+  end
+RUBY
+
+CALL = "load_scripts_from_folder('Data/Scripts')\n".freeze
 
 def write(path, code)
   FileUtils.mkdir_p(File.dirname(path))
@@ -31,25 +81,40 @@ def section(name, code)
 end
 
 def assert_order_and_shape
+  FileUtils.rm_rf('Data/Scripts')
   write('Data/Scripts/002_b.rb', 'b')
   write('Data/Scripts/001_a.rb', 'a')
   write('Data/Scripts/001_folder/001_late.rb', 'late')
   write('Data/Scripts/999_main/999_main.rb', 'main')
 
-  main = section('Main', "#{LOADER}load_scripts_from_folder('Data/Scripts')\n")
+  main = section('Main', "x = 1\n#{ALL_FILES_LOADER}#{CALL}")
   scripts = [section('Before', 'x'), main, section('After', 'y')]
   out = MKXPScriptFolder.expand(scripts, 1)
 
   assert_eq(out.map { |s| s[1] }, %w[Before Main 001_a.rb 002_b.rb 001_late.rb 999_main.rb After],
             'files by name, then subfolders by name, between the neighbours')
   assert_eq(out.map { |s| s[3] }.values_at(2, 3, 4, 5), %w[a b late main], 'each section holds its file')
-  assert_eq(out[1][3], "#{LOADER}\n", 'the Main section keeps the definitions and loses the call')
-  assert_eq(main[3], "#{LOADER}load_scripts_from_folder('Data/Scripts')\n",
-            'the input section is not changed')
+  assert_eq(out[1][3], "x = 1\n#{ALL_FILES_LOADER}\n", 'the Main section keeps the definitions and loses the call')
+  assert_eq(main[3], "x = 1\n#{ALL_FILES_LOADER}#{CALL}", 'the input section is not changed')
   assert_eq(scripts.length, 3, 'the input array is not changed')
 end
 
-def assert_only_ruby_files
+# Unbreakable Ties fixes its message box in a .txt file that its
+# loader evals after the .rb file it replaces.
+def assert_text_file_runs_when_the_loader_takes_it
+  FileUtils.rm_rf('Data/Scripts')
+  write('Data/Scripts/001_Messages.rb', "def message_source\n  'rb'\nend\n")
+  write('Data/Scripts/22_Others/Window name.txt', "def message_source\n  'txt'\nend\n")
+
+  out = MKXPScriptFolder.expand([section('Main', "#{ALL_FILES_LOADER}#{CALL}")], 0)
+  assert_eq(out.map { |s| s[1] }, ['Main', '001_Messages.rb', 'Window name.txt'], 'the .txt file is a section')
+
+  game = Object.new
+  out.drop(1).each { |s| game.instance_eval(s[3]) }
+  assert_eq(game.message_source, 'txt', 'the .txt file replaces the method of the .rb file')
+end
+
+def assert_loader_filter_decides
   FileUtils.rm_rf('Data/Scripts')
   write('Data/Scripts/.hidden.rb', 'hidden file')
   write('Data/Scripts/001_a.rb', 'a')
@@ -58,28 +123,30 @@ def assert_only_ruby_files
   write('Data/Scripts/001_plugin/001_scene.rb', 'scene')
   write('Data/Scripts/.git/001_hidden.rb', 'hidden')
 
-  main = section('Main', "#{LOADER}load_scripts_from_folder('Data/Scripts')\n")
-  out = MKXPScriptFolder.expand([main], 0)
+  out = MKXPScriptFolder.expand([section('Main', "#{RUBY_FILES_LOADER}#{CALL}")], 0)
   assert_eq(out.map { |s| s[1] }, %w[Main .hidden.rb 001_a.rb 002_upper.RB 001_scene.rb],
-            'only .rb files of any case, and no folder whose name starts with a dot')
+            'a loader that takes only .rb files outside dot folders')
 end
 
 def assert_extractor_shape
-  code = "#{LOADER}load_scripts_from_folder(\"Data/Scripts\")".gsub("\n", "\r\n")
-  out = MKXPScriptFolder.expand([section('Main', code)], 0)
-  assert_eq(out && out.length, 5, 'CRLF, double quotes and no final newline still split')
-  assert_eq(out[0][3], LOADER.gsub("\n", "\r\n"), 'the CRLF call line is removed')
+  FileUtils.rm_rf('Data/Scripts')
+  write('Data/Scripts/001_a.rb', 'a')
+  write('Data/Scripts/001_folder/001_b.rb', 'b')
+
+  loader = ALL_FILES_LOADER.gsub("\n", "\r\n")
+  out = MKXPScriptFolder.expand([section('Main', "#{loader}load_scripts_from_folder(\"Data/Scripts\")")], 0)
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb 001_b.rb], 'CRLF, double quotes and no final newline still split')
+  assert_eq(out[0][3], loader, 'the CRLF call line is removed')
 end
 
 def assert_no_split
-  call = "load_scripts_from_folder('Data/Scripts')"
-  assert_eq(MKXPScriptFolder.expand([section('Main', call)], 0), nil, 'a call without the definition')
-  assert_eq(MKXPScriptFolder.expand([section('Main', LOADER)], 0), nil, 'the definition without the call')
-  assert_eq(MKXPScriptFolder.expand([section('Main', "#{LOADER}#{call} # go")], 0), nil,
+  assert_eq(MKXPScriptFolder.expand([section('Main', CALL)], 0), nil, 'a call without the definition')
+  assert_eq(MKXPScriptFolder.expand([section('Main', ALL_FILES_LOADER)], 0), nil, 'the definition without the call')
+  assert_eq(MKXPScriptFolder.expand([section('Main', "#{ALL_FILES_LOADER}#{CALL.chomp} # go")], 0), nil,
             'a call with more on its line')
-  assert_eq(MKXPScriptFolder.expand([section('Main', "#{LOADER}load_scripts_from_folder 'Data/Scripts'")], 0),
+  assert_eq(MKXPScriptFolder.expand([section('Main', "#{ALL_FILES_LOADER}load_scripts_from_folder 'Data/Scripts'")], 0),
             nil, 'a call without brackets')
-  assert_eq(MKXPScriptFolder.expand([section('Main', "#{LOADER}load_scripts_from_folder('Data/Other')")], 0),
+  assert_eq(MKXPScriptFolder.expand([section('Main', "#{ALL_FILES_LOADER}load_scripts_from_folder('Data/Other')")], 0),
             nil, 'a call on another folder')
   assert_eq(MKXPScriptFolder.expand(['not a section'], 0), nil, 'a section that is not an array')
   assert_eq(MKXPScriptFolder.expand([[0, 'Main', '', nil]], 0), nil, 'a section without code')
@@ -88,10 +155,11 @@ end
 Dir.mktmpdir do |dir|
   Dir.chdir(dir) do
     assert_order_and_shape
+    assert_text_file_runs_when_the_loader_takes_it
+    assert_loader_filter_decides
     assert_extractor_shape
     assert_no_split
-    assert_only_ruby_files
   end
 end
 
-test_passed('script_folder', 15)
+test_passed('script_folder', 17)

@@ -2,7 +2,9 @@
 # Copyright (C) 2026 Mateo M. Additional terms apply: see ADDITIONAL-TERMS.md.
 
 # The Main section that the Essentials v21 script extractor writes,
-# cut down to what the engine looks for.
+# cut down to what the engine looks for. Its filter skips a plugin's
+# meta.txt, as Relict needs, and takes other .txt files, as Pokémon
+# Unbreakable Ties needs.
 
 def script_folder_loader_ready?
   true
@@ -16,7 +18,7 @@ def load_scripts_from_folder(path)
 
     if File.directory?("#{path}/#{f}")
       folders.push(f) unless f =~ /^\./
-    elsif f =~ /\.rb$/i
+    elsif f != 'meta.txt'
       files.push(f)
     end
   end

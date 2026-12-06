@@ -7,14 +7,15 @@
 # file it evals runs the game loop. The engine runs its postloads
 # before the last section, so they would run before any game class
 # exists. binding-mri.cpp calls MKXPScriptFolder.expand to split that
-# section into the loader's definitions plus one section per file, in
-# the loader's order: the files of a folder by name, then its
-# subfolders by name. The loader takes only the .rb files and skips
-# the folders whose name starts with a dot. Plugins keep a meta.txt
-# next to their scripts.
+# section into the loader's definitions plus one section per file.
+# Games change the loader's file filter. Relict keeps a meta.txt that
+# is not Ruby next to its plugin scripts, and Pokémon Unbreakable Ties
+# evals .txt files that replace its .rb files. So the split runs the
+# game's own loader, with an eval that keeps each file instead of
+# running it.
 module MKXPScriptFolder
   CALL = %r{^[ \t]*load_scripts_from_folder\([ \t]*(["'])Data/Scripts\1[ \t]*\)[ \t]*\r?$}.freeze
-  DEFINITION = /^[ \t]*def load_scripts_from_folder\b/.freeze
+  DEFINITION = /^([ \t]*)def load_scripts_from_folder\b.*?^\1end\b/m.freeze
 
   # Returns nil when the section at index is not that loader.
   def self.expand(scripts, index)
@@ -22,20 +23,30 @@ module MKXPScriptFolder
     return nil unless main.is_a?(Array) && main[3].is_a?(String)
 
     code = main[3]
-    return nil unless code =~ DEFINITION && code =~ CALL
+    definition = code[DEFINITION]
+    return nil unless definition && code =~ CALL
 
     main = main.dup
     main[3] = code.sub(CALL, '')
-    scripts[0, index] + [main] + sections_in('Data/Scripts') + scripts[(index + 1)..-1]
+    scripts[0, index] + [main] + sections_of(definition) + scripts[(index + 1)..-1]
   end
 
-  def self.sections_in(path)
-    entries = Dir.entries(path) - ['.', '..']
-    folders, files = entries.partition { |f| File.directory?("#{path}/#{f}") }
-    folders = folders.reject { |f| f =~ /^\./ }
-    files = files.grep(/\.rb$/i)
-    sections = files.sort.map { |f| [0, f, '', File.read("#{path}/#{f}")] }
-    folders.sort.each { |f| sections.concat(sections_in("#{path}/#{f}")) }
-    sections
+  def self.sections_of(definition)
+    loader = FileList.new
+    loader.instance_eval(definition)
+    loader.load_scripts_from_folder('Data/Scripts')
+    loader.sections
+  end
+
+  class FileList
+    attr_reader :sections
+
+    def initialize
+      @sections = []
+    end
+
+    def eval(code, _binding = nil, name = '', *_line)
+      @sections << [0, name, '', code]
+    end
   end
 end
