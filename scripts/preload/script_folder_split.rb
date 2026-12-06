@@ -19,6 +19,7 @@ module MKXPScriptFolder
   CALL = %r{^[ \t]*load_scripts_from_folder\([ \t]*(["'])Data/Scripts\1[ \t]*\)[ \t]*\r?$}.freeze
   DEF = /^[ \t]*def[ \t]/.freeze
   END_WORD = /\bend\b/.freeze
+  BLOCK_COMMENT = /^=begin\b.*?^=end\b/m.freeze
 
   # Returns nil when the section at index is not that loader.
   def self.expand(scripts, index)
@@ -29,7 +30,7 @@ module MKXPScriptFolder
     return nil unless code =~ CALL
 
     loader = FileList.new
-    define_methods(loader, code)
+    define_methods(loader, code.gsub(BLOCK_COMMENT, ''))
     return nil unless loader.respond_to?(:load_scripts_from_folder)
 
     loader.load_scripts_from_folder('Data/Scripts')
@@ -64,7 +65,7 @@ module MKXPScriptFolder
     end
 
     def eval(code, _binding = nil, name = '', *_line)
-      @sections << [0, name.to_s, '', code.dup]
+      @sections << [0, name.to_s.dup, '', code.dup]
     end
   end
 end

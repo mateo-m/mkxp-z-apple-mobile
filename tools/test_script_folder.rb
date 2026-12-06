@@ -167,8 +167,40 @@ def assert_section_keeps_its_own_name_and_code
     end
   LOADER
   out = MKXPScriptFolder.expand([section('Main', "#{loader}#{CALL}")], 0)
-  assert_eq(out && out.drop(1).map { |s| s[3] }, %w[a b], 'a loader that reuses one string')
+  assert_eq(out && out.drop(1).map { |s| s[3] }, %w[a b], 'a loader that reuses one string for the code')
   assert_eq(out.drop(1).map { |s| s[1] }, ['', ''], 'a loader that gives no file name')
+
+  loader = <<~LOADER
+    def load_scripts_from_folder(path)
+      name = ''
+      Dir.entries(path).sort.each do |f|
+        next if f.start_with?('.')
+        name.replace(f)
+        eval(File.read("\#{path}/\#{f}"), nil, name)
+      end
+    end
+  LOADER
+  out = MKXPScriptFolder.expand([section('Main', "#{loader}#{CALL}")], 0)
+  assert_eq(out && out.drop(1).map { |s| s[1] }, %w[001_a.rb 002_b.rb], 'a loader that reuses one string for the name')
+end
+
+def assert_block_comment_is_not_a_method
+  FileUtils.rm_rf('Data/Scripts')
+  write('Data/Scripts/001_a.rb', 'a')
+
+  loader = <<~LOADER
+    def load_scripts_from_folder(path)
+      Dir.entries(path).sort.each do |f|
+        eval(File.read("\#{path}/\#{f}"), nil, f) unless f.start_with?('.')
+      end
+    end
+    =begin
+    def load_scripts_from_folder(path)
+    end
+    =end
+  LOADER
+  out = MKXPScriptFolder.expand([section('Main', "#{loader}#{CALL}")], 0)
+  assert_eq(out && out.map { |s| s[1] }, %w[Main 001_a.rb], 'a loader in a =begin block comment')
 end
 
 def assert_loader_filter_decides
@@ -217,9 +249,10 @@ Dir.mktmpdir do |dir|
     assert_loader_ends_where_ruby_ends_it
     assert_loader_calls_other_methods
     assert_section_keeps_its_own_name_and_code
+    assert_block_comment_is_not_a_method
     assert_extractor_shape
     assert_no_split
   end
 end
 
-test_passed('script_folder', 22)
+test_passed('script_folder', 24)
