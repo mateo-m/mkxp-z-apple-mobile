@@ -15,21 +15,22 @@
 # running it. The loader can call other methods of the section, so the
 # split defines each top-level method of the section, with the bounds
 # that the Ruby parser gives. The loader can need a constant or a
-# syntax change that only the run of the game gives, or it can run a
-# file through a call other than a plain eval. When the loader fails,
-# gives no file, or has such a call, and on Ruby 1.8 and 1.9, which have
-# no parser API, the split takes the .rb files.
+# syntax change that only the run of the game gives. A call that the
+# game loaders do not use can run a file without the eval of the split,
+# for example Kernel.eval or an eval in a Class.new block. When the
+# loader fails, gives no file, or has such a call, and on Ruby 1.8 and
+# 1.9, which have no parser API, the split takes the .rb files.
 module MKXPScriptFolder
   CALL = %r{^[ \t]*load_scripts_from_folder\([ \t]*(["'])Data/Scripts\1[ \t]*\)[ \t]*\r?$}.freeze
   DEFINITION = /^[ \t]*def load_scripts_from_folder\b/.freeze
-  # rubocop:disable Style/SymbolArray -- `%i` does not parse on Ruby 1.8.
-  CODE_RUNNERS = [
-    :eval, :instance_eval, :instance_exec, :class_eval, :class_exec, :module_eval, :module_exec,
-    :load, :require, :require_relative, :send, :__send__, :public_send,
-    :method, :public_method, :singleton_method, :instance_method, :public_instance_method,
-    :define_method, :define_singleton_method, :bind_call, :call
+  # Strings, because Ruby 1.8 cannot read some of these names as symbols.
+  SAFE_CALLS = %w[
+    [] []= + - == != =~ ! << backtrace basename children clone directory? downcase dup each each_child
+    each_with_index empty? encoding end_with? entries exist? extname file? foreach gsub gsub! include? join
+    length message new open push read reject replace select size sort sort! sort_by split start_with? sub sub!
+    to_i to_s upcase
   ].freeze
-  # rubocop:enable Style/SymbolArray
+  UNSAFE_NODES = %w[DEFN DEFS CLASS MODULE SCLASS ALIAS VALIAS UNDEF XSTR DXSTR BLOCK_PASS].freeze
 
   # Returns nil when the section at index is not that loader.
   def self.expand(scripts, index)
@@ -50,7 +51,8 @@ module MKXPScriptFolder
     return [] unless defined?(RubyVM::AbstractSyntaxTree)
 
     definitions = top_level_definitions(code)
-    return [] if definitions.any? { |node| runs_code_elsewhere?(node) }
+    names = definitions.map { |node| node.children[0] }
+    return [] if names.include?(:eval) || !definitions.all? { |node| safe?(node.children[1], names) }
 
     loader = FileList.new
     define_methods(loader, code, definitions)
@@ -90,17 +92,20 @@ module MKXPScriptFolder
     nodes.select { |node| node && node.type == :DEFN }
   end
 
-  # Only a plain eval reaches FileList#eval.
-  def self.runs_code_elsewhere?(node)
-    return false unless node.is_a?(RubyVM::AbstractSyntaxTree::Node)
+  # A block on new can change self, so its eval misses FileList#eval.
+  def self.safe?(node, own_methods, parent = nil)
+    return true unless node.is_a?(RubyVM::AbstractSyntaxTree::Node)
+    return false if UNSAFE_NODES.include?(node.type.to_s)
 
-    name = case node.type
-           when :CALL, :QCALL, :OPCALL then node.children[1]
-           when :FCALL, :VCALL then node.children[0]
-           end
-    return true if CODE_RUNNERS.include?(name) && !(node.type == :FCALL && name == :eval)
-
-    node.children.any? { |child| runs_code_elsewhere?(child) }
+    case node.type
+    when :CALL, :QCALL, :OPCALL, :ATTRASGN
+      name = node.children[1].to_s
+      return false unless SAFE_CALLS.include?(name) && !(name == 'new' && parent == :ITER)
+    when :FCALL, :VCALL
+      name = node.children[0]
+      return false unless %w[eval raise].include?(name.to_s) || own_methods.include?(name)
+    end
+    node.children.all? { |child| safe?(child, own_methods, node.type) }
   end
 
   class FileList

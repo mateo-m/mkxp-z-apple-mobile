@@ -45,6 +45,14 @@ ALL_FILES_LOADER = <<~RUBY.freeze
       load_scripts_from_folder(path + "/" + folder)
     end
   end
+
+  def traceback_report
+    $!.message
+  end
+
+  def raise_traceback_error
+    raise
+  end
 RUBY
 
 RUBY_FILES_LOADER = <<~RUBY.freeze
@@ -265,12 +273,18 @@ def assert_loader_with_other_eval_runs_no_file
   write('Data/Scripts/001_a.rb', '$ran_in_split = true')
 
   ['Kernel.eval(code, nil, f)', 'send(:eval, code, nil, f)', 'TOPLEVEL_BINDING.eval(code)',
-   'Kernel.public_method(:eval).call(code, nil, f)'].each do |call|
+   'Kernel.public_method(:eval).call(code, nil, f)', 'Class.new { eval(code, nil, f) }',
+   'system("true") && eval(code, nil, f)'].each do |call|
     $ran_in_split = false
     loader = ALL_FILES_LOADER.sub('eval(code, nil, f)', call)
     out = MKXPScriptFolder.expand([section('Main', "#{loader}#{CALL}")], 0)
     assert_eq([$ran_in_split, out && out.map { |s| s[1] }], [false, %w[Main 001_a.rb]], "a loader that calls #{call}")
   end
+
+  $ran_in_split = false
+  own_eval = "def eval(code, *)\n  Kernel.eval(code)\nend\n#{ALL_FILES_LOADER}"
+  out = MKXPScriptFolder.expand([section('Main', "#{own_eval}#{CALL}")], 0)
+  assert_eq([$ran_in_split, out && out.map { |s| s[1] }], [false, %w[Main 001_a.rb]], 'a section that defines eval')
 end
 
 def assert_method_continues_on_the_next_line
@@ -352,4 +366,4 @@ Dir.mktmpdir do |dir|
   end
 end
 
-test_passed('script_folder', 37)
+test_passed('script_folder', 40)
