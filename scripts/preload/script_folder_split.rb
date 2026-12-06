@@ -113,7 +113,7 @@ module MKXPScriptFolder
   def self.safe_node?(node, own_methods, parent)
     name = node.children[0].to_s
     case node.type
-    when :CALL, :QCALL, :OPCALL, :ATTRASGN then safe_call?(node.children[1].to_s, node.children[2], parent)
+    when :CALL, :QCALL, :OPCALL, :ATTRASGN then safe_call?(node.children[1].to_s, parent)
     when :FCALL, :VCALL then %w[eval raise].include?(name) || own_methods.include?(node.children[0])
     when :CONST then SAFE_CONSTANTS.include?(name)
     when :GVAR then SAFE_GLOBALS.include?(name)
@@ -122,11 +122,10 @@ module MKXPScriptFolder
   end
 
   # A block on new can change self, so its eval misses FileList#eval.
-  def self.safe_call?(name, args, parent)
+  def self.safe_call?(name, parent)
     return false unless SAFE_CALLS.include?(name)
-    return false if name == 'new' && parent == :ITER
 
-    !%w[open new read foreach].include?(name) || read_only?(args)
+    !(name == 'new' && parent == :ITER)
   end
 
   # $RGSS_SCRIPTS is the live script list of the engine. The loader of
@@ -151,19 +150,75 @@ module MKXPScriptFolder
     $RGSS_SCRIPTS = scripts
   end
 
-  # A write mode truncates the file.
-  def self.read_only?(args)
-    return true if args.nil?
-    return false unless args.type == :LIST
-
-    items = args.children.compact
-    return true if items.size <= 1
-
-    mode = items[1]
-    items.size == 2 && mode.type == :STR && %w[r rb].include?(mode.children[0])
-  end
-
   class FileList
+    # The loader's File and Dir are these modules, because Ruby looks up
+    # a constant in the class of the loader first. A file handle number
+    # opens the engine's own file, so each path must be a String.
+    module File
+      def self.open(path, mode = 'r', &block)
+        raise TypeError, 'the path is not a String' unless path.is_a?(String)
+        raise ArgumentError, 'the split opens files only to read' unless %w[r rb].include?(mode)
+
+        ::File.open(path, mode, &block)
+      end
+
+      def self.read(path)
+        raise TypeError, 'the path is not a String' unless path.is_a?(String)
+
+        ::File.read(path)
+      end
+
+      def self.foreach(path, &block)
+        File.open(path) { |file| file.each_line(&block) }
+      end
+
+      def self.basename(*args)
+        ::File.basename(*args)
+      end
+
+      def self.directory?(path)
+        ::File.directory?(path)
+      end
+
+      def self.exist?(path)
+        ::File.exist?(path)
+      end
+
+      def self.extname(path)
+        ::File.extname(path)
+      end
+
+      def self.file?(path)
+        ::File.file?(path)
+      end
+
+      def self.join(*parts)
+        ::File.join(*parts)
+      end
+    end
+
+    module Dir
+      def self.children(path)
+        ::Dir.children(path)
+      end
+
+      def self.each_child(path, &block)
+        ::Dir.each_child(path, &block)
+      end
+
+      def self.entries(path)
+        ::Dir.entries(path)
+      end
+
+      def self.exist?(path)
+        ::Dir.exist?(path)
+      end
+
+      def self.foreach(path, &block)
+        ::Dir.foreach(path, &block)
+      end
+    end
+
     attr_reader :sections
 
     def initialize

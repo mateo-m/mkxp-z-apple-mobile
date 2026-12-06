@@ -341,6 +341,13 @@ def assert_loader_with_other_eval_runs_no_file
   assert_eq([Encoding.default_internal, out && out.map { |s| s[1] }], [nil, %w[Main 001_a.rb]],
             'a loader that sets an attribute with ||=')
 
+  File.open('Data/handle.txt', 'w') do |io|
+    handle = ALL_FILES_LOADER.sub('eval(code, nil, f)', "File.open(#{io.fileno}) { |w| w << 'x' }; eval(code, nil, f)")
+    out = MKXPScriptFolder.expand([section('Main', "#{handle}#{CALL}")], 0)
+    assert_eq([io.closed?, out && out.map { |s| s[1] }], [false, %w[Main 001_a.rb]], 'a loader that opens a file handle')
+  end
+  assert_eq(File.read('Data/handle.txt'), '', 'a loader that writes to a file handle')
+
   $RGSS_SCRIPTS = [section('Main', 'x')]
   cleaner = ALL_FILES_LOADER.sub('eval(code, nil, f)', '$RGSS_SCRIPTS.replace([]); eval(code, nil, f)')
   MKXPScriptFolder.expand([section('Main', "#{cleaner}#{CALL}")], 0)
@@ -430,4 +437,4 @@ Dir.mktmpdir do |dir|
   end
 end
 
-test_passed('script_folder', 55)
+test_passed('script_folder', 57)
