@@ -22,8 +22,14 @@
 module MKXPScriptFolder
   CALL = %r{^[ \t]*load_scripts_from_folder\([ \t]*(["'])Data/Scripts\1[ \t]*\)[ \t]*\r?$}.freeze
   DEFINITION = /^[ \t]*def load_scripts_from_folder\b/.freeze
-  CODE_RUNNERS = %i[eval instance_eval instance_exec class_eval class_exec module_eval module_exec
-                    load require require_relative send __send__ public_send method define_method].freeze
+  # rubocop:disable Style/SymbolArray -- `%i` does not parse on Ruby 1.8.
+  CODE_RUNNERS = [
+    :eval, :instance_eval, :instance_exec, :class_eval, :class_exec, :module_eval, :module_exec,
+    :load, :require, :require_relative, :send, :__send__, :public_send,
+    :method, :public_method, :singleton_method, :instance_method, :public_instance_method,
+    :define_method, :define_singleton_method, :bind_call, :call
+  ].freeze
+  # rubocop:enable Style/SymbolArray
 
   # Returns nil when the section at index is not that loader.
   def self.expand(scripts, index)

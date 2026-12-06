@@ -254,7 +254,8 @@ def assert_loader_with_other_eval_runs_no_file
   FileUtils.rm_rf('Data/Scripts')
   write('Data/Scripts/001_a.rb', '$ran_in_split = true')
 
-  ['Kernel.eval(code, nil, f)', 'send(:eval, code, nil, f)', 'TOPLEVEL_BINDING.eval(code)'].each do |call|
+  ['Kernel.eval(code, nil, f)', 'send(:eval, code, nil, f)', 'TOPLEVEL_BINDING.eval(code)',
+   'Kernel.public_method(:eval).call(code, nil, f)'].each do |call|
     $ran_in_split = false
     loader = ALL_FILES_LOADER.sub('eval(code, nil, f)', call)
     out = MKXPScriptFolder.expand([section('Main', "#{loader}#{CALL}")], 0)
@@ -340,4 +341,4 @@ Dir.mktmpdir do |dir|
   end
 end
 
-test_passed('script_folder', 35)
+test_passed('script_folder', 36)
