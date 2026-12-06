@@ -20,7 +20,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('ruby-compat', 12)
+EngineTest.suite('ruby-compat', 17)
 
 # A path with no per-cent sign in it, and a spare argument after it.
 # Pokemon Essentials writes many calls in this shape.
@@ -152,6 +152,44 @@ EngineTest.test('a failed Marshal.dump still raises and logs the value') do
   EngineTest.assert_equal(true, $marshal_trace_lines[0].to_s.include?('Array[1] = a Proc'),
                           "log line: #{$marshal_trace_lines[0]}")
   EngineTest.assert_equal(true, [true, false].include?(System.debug_log?), 'System.debug_log? is a boolean')
+end
+
+# Each game gets the nil stubs of scripts/postload. A stub must answer
+# only a call that nil has no method for, so a game gets what RPG Maker
+# gives for each call that nil answers.
+NIL_METHODS = nil.methods.select { |name| nil.respond_to?(name) }
+NIL_METHODS_BEFORE_STUBS = NIL_METHODS.map { |name| nil.method(name) }
+EngineTest.load_postloads(%w[nilclass_safe_stubs])
+
+EngineTest.test('the nil stubs keep each method that nil has') do
+  replaced = []
+  NIL_METHODS.each_with_index do |name, index|
+    replaced.push(name.to_s) unless nil.method(name) == NIL_METHODS_BEFORE_STUBS[index]
+  end
+  EngineTest.assert_equal([], replaced.sort, 'methods that a stub replaces')
+end
+
+# Victor Engine - Damage Popup (MusArchive: Chronosia) runs
+# @damaged |= value while @damaged is still nil.
+EngineTest.test('nil | false is false') do
+  damaged = nil
+  damaged |= false
+  damaged |= false
+  EngineTest.assert_equal(false, damaged, 'nil | false | false')
+end
+
+EngineTest.test('an inspect keeps a nil') do
+  EngineTest.assert_equal('[1, nil]', [1, nil].inspect, '[1, nil].inspect')
+end
+
+# Pokemon Flux calls nil.id on Ruby 3.1, which has no Object#id.
+EngineTest.test('nil.id is nil where nil has no id') do
+  expected = NIL_METHODS.map(&:to_s).include?('id') ? nil.object_id : nil
+  EngineTest.assert_equal(expected, nil.id, 'nil.id')
+end
+
+EngineTest.test('a nil stub answers a call that nil has no method for') do
+  EngineTest.assert_equal('', nil.downcase, 'nil.downcase')
 end
 
 EngineTest.finish
