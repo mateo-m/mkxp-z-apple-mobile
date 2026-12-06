@@ -96,6 +96,8 @@ extern VALUE *rb_gc_stack_start;
 /* Caches gc.c's stack-growth direction on first use. Not declared in
  * any Ruby header, but it is a plain external symbol. */
 int rb_stack_growup_p(volatile VALUE *addr);
+/* Defined in gc.c and not declared in any Ruby 1.8 header. */
+void ruby_set_stack_size(size_t size);
 #endif
 }
 
@@ -2333,24 +2335,36 @@ static void mriBindingExecute() {
      * Ruby, so every later frame sits below the anchor. The 2.0+
      * path above gets the same guarantee from RUBY_INIT_STACK.
      *
-     * Hardening only: the observed crash came from the direction
-     * above, not from a bad base. The log line records both against
-     * the real stack bounds. */
+     * The base pin is hardening only: the observed crash came from
+     * the direction above, not from a bad base. The log line records
+     * both against the real stack bounds. */
     {
         /* The frame address, not a local: it sits above every local
          * in this frame, so the conservative GC still scans them. */
         VALUE *seeded = rb_gc_stack_start;
         rb_gc_stack_start = (VALUE *)__builtin_frame_address(0);
 
-        /* Report both bases against the real stack bounds so a debug
-         * log shows whether the seeded value was out of range. */
         char *stackTop = (char *)pthread_get_stackaddr_np(pthread_self());
         size_t stackSize = pthread_get_stacksize_np(pthread_self());
+        char *stackBottom = stackTop - stackSize;
+
+        /* ruby_init sized the stack check from RLIMIT_STACK (gc.c,
+         * ruby_init_stack), which is the main thread's limit: 1 MB on
+         * iOS. This thread has its own, larger stack, and that size is
+         * the real limit. Leave gc.c's reserve past the check: a fifth
+         * of the stack, at most 1 MB. Ruby checks the depth only every
+         * 256 calls, and raising SystemStackError needs stack too. */
+        size_t usable = (char *)rb_gc_stack_start - stackBottom;
+        size_t reserve = std::min(usable / 5, (size_t)1024 * 1024);
+        ruby_set_stack_size(usable - reserve);
+
+        /* Report both bases against the real stack bounds so a debug
+         * log shows whether the seeded value was out of range. */
         char detail[256];
         snprintf(detail, sizeof(detail),
-                 "ruby1.8 stack base %p -> %p (rgss stack %p..%p)",
+                 "ruby1.8 stack base %p -> %p (rgss stack %p..%p), limit %zu bytes",
                  (void *)seeded, (void *)rb_gc_stack_start,
-                 (void *)(stackTop - stackSize), (void *)stackTop);
+                 (void *)stackBottom, (void *)stackTop, usable - reserve);
         mkxp_debugLog("INFO", "binding-mri.cpp [C++]", detail);
     }
 #endif
