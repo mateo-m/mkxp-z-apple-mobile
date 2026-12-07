@@ -227,15 +227,19 @@ module MKXPScriptFolder
       end
 
       def self.windows_order(names)
-        names.sort_by { |name| [name.each_char.map { |char| windows_upcase(char) }.join, name] }
+        names.sort_by { |name| [windows_upcase(name), name] }
       end
 
-      # NTFS maps each letter to one capital letter, so ß stays ß.
-      def self.windows_upcase(char)
-        return char unless char.valid_encoding?
+      # NTFS maps each letter to one capital letter, so ß stays ß. The
+      # loop runs only for such a letter, because the loader counts each
+      # step of this code against LOADER_STEPS.
+      def self.windows_upcase(name)
+        return name unless name.valid_encoding?
 
-        upper = char.upcase
-        upper.length == 1 ? upper : char
+        upper = name.upcase
+        return upper if upper.length == name.length
+
+        name.each_char.map { |char| (one = char.upcase).length == 1 ? one : char }.join
       end
     end
 
