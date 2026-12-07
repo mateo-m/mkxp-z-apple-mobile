@@ -227,7 +227,15 @@ module MKXPScriptFolder
       end
 
       def self.windows_order(names)
-        names.sort_by { |name| [name.upcase, name] }
+        names.sort_by { |name| [name.each_char.map { |char| windows_upcase(char) }.join, name] }
+      end
+
+      # NTFS maps each letter to one capital letter, so ß stays ß.
+      def self.windows_upcase(char)
+        return char unless char.valid_encoding?
+
+        upper = char.upcase
+        upper.length == 1 ? upper : char
       end
     end
 

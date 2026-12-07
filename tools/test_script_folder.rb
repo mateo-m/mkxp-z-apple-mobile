@@ -395,9 +395,9 @@ end
 
 def assert_unsorted_loader_gets_the_windows_order
   FileUtils.rm_rf('Data/Scripts')
-  names = %w[a.rb B.rb c.rb 010_x.rb 001_y.rb 999_Main.rb 050_z.rb 002_w.rb 020_v.rb 005_u.rb]
+  names = %w[a.rb B.rb c.rb ß.rb T.rb 010_x.rb 001_y.rb 999_Main.rb 050_z.rb 002_w.rb 020_v.rb 005_u.rb]
   names.reverse_each { |name| write("Data/Scripts/#{name}", name) }
-  windows = %w[001_y.rb 002_w.rb 005_u.rb 010_x.rb 020_v.rb 050_z.rb 999_Main.rb a.rb B.rb c.rb]
+  windows = %w[001_y.rb 002_w.rb 005_u.rb 010_x.rb 020_v.rb 050_z.rb 999_Main.rb a.rb B.rb c.rb T.rb ß.rb]
 
   { 'foreach' => 'Dir.foreach(path) { |f| eval(File.read(path + "/" + f), nil, f) if f.end_with?(".rb") }',
     'entries' => 'Dir.entries(path).each { |f| eval(File.read(path + "/" + f), nil, f) if f.end_with?(".rb") }',
