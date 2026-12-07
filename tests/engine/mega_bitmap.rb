@@ -503,6 +503,7 @@ check_paged('Sprite, Plane, and Window render a paged hires backing on a lores b
       end
     end
   end
+  GC.start
 end
 
 check_paged('Window draws paged contents scrolled across a page seam') do

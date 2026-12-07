@@ -748,7 +748,7 @@ Bitmap::Bitmap(const char *filename)
             delete handler.gif_data;
             
             p->gl = texfbo;
-            if (p->selfHires != nullptr) {
+            if (p->selfHires != nullptr && !p->selfHires->isPaged()) {
                 p->gl.selfHires = &p->selfHires->getGLTypes();
             }
             p->addTaintedArea(rect());
@@ -860,7 +860,7 @@ Bitmap::Bitmap(int width, int height, bool isHires)
     p = new BitmapPrivate(this);
     p->gl = tex;
     p->selfHires = hiresBitmap;
-    if (p->selfHires != nullptr) {
+    if (p->selfHires != nullptr && !p->selfHires->isPaged()) {
         p->gl.selfHires = &p->selfHires->getGLTypes();
     }
     
@@ -1032,7 +1032,7 @@ Bitmap::Bitmap(TEXFBO &other)
         throw e;
     }
 
-    if (p->selfHires != nullptr) {
+    if (p->selfHires != nullptr && !p->selfHires->isPaged()) {
         p->gl.selfHires = &p->selfHires->getGLTypes();
     }
 
@@ -1120,7 +1120,7 @@ void Bitmap::initFromSurface(SDL_Surface *imgSurf, Bitmap *hiresBitmap, bool for
         p = new BitmapPrivate(this);
         p->selfHires = hiresBitmap;
         p->gl = tex;
-        if (p->selfHires != nullptr) {
+        if (p->selfHires != nullptr && !p->selfHires->isPaged()) {
             p->gl.selfHires = &p->selfHires->getGLTypes();
         }
         
@@ -1158,14 +1158,21 @@ void Bitmap::setHires(Bitmap *hires) {
     p->drawOwnHeldText();
 
     Debug() << "BUG: High-res Bitmap setHires not fully implemented, expect bugs";
-    hires->setLores(this);
+    if (p->selfHires && !p->selfHires->isDisposed())
+        p->selfHires->setLores(nullptr);
+    if (hires)
+        hires->setLores(this);
     p->selfHires = hires;
+    p->gl.selfHires = (hires && !hires->isPaged()) ? &hires->getGLTypes() : nullptr;
 }
 
 void Bitmap::setLores(Bitmap *lores) {
     guardDisposed();
 
+    loresDispCon.disconnect();
     p->selfLores = lores;
+    if (!lores)
+        return;
     loresDispCon = lores->wasDisposed.connect(&Bitmap::loresDisposal, this);
 
     if (p->font && p->font != &shState->defaultFont())

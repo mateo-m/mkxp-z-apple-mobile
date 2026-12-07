@@ -76,9 +76,10 @@ void bitmapInitProps(Bitmap *b, VALUE self) {
     
     rb_iv_set(self, "font", fontObj);
 
+    b->assumeRubyGC();
+
     // Leave property as default nil if hasHires() is false.
     if (b->hasHires()) {
-        b->assumeRubyGC();
         wrapProperty(self, b->getHires(), "hires", BitmapType);
         
         VALUE hiresFontObj = rb_obj_alloc(fontKlass);
