@@ -59,6 +59,8 @@ struct SpritePrivate
     
     Quad quad;
     Transform trans;
+    int pagedSinglePage;
+    BitmapPageRect pagedSingleBounds;
     
     Rect *srcRect;
     FloatRect adjustedSrcRect;
@@ -114,6 +116,8 @@ struct SpritePrivate
     
     SpritePrivate()
     : bitmap(0),
+    pagedSinglePage(-1),
+    pagedSingleBounds{0, 0, 0, 0},
     srcRect(&tmp.rect),
     mirrored(false),
     bushDepth(0),
@@ -160,6 +164,7 @@ struct SpritePrivate
     void bitmapDisposal()
     {
         bitmap = 0;
+        pagedSinglePage = -1;
         bitmapDispCon.disconnect();
     }
 
@@ -298,7 +303,26 @@ struct SpritePrivate
         rect.w = clamp<int>(rect.w, 0, bmSize.x-rect.x);
         rect.h = clamp<int>(rect.h, 0, bmSize.y-rect.y);
         
-        if (bmSizeHires.x && bmSizeHires.y && bmSize.x && bmSize.y)
+        pagedSinglePage = -1;
+        if (!nullOrDisposed(bitmap) && bitmap->isPaged())
+        {
+            BitmapPageSlice single;
+            if (bitmap->pageGrid().singlePage((int)rect.x, (int)rect.y, (int)rect.w, (int)rect.h, single))
+            {
+                pagedSinglePage = single.pageIndex;
+                pagedSingleBounds = single.pageBounds;
+                FloatRect localTex((float)single.localRect.x,
+                                   (float)single.localRect.y,
+                                   (float)single.localRect.w,
+                                   (float)single.localRect.h);
+                quad.setTexRect(mirrored ? localTex.hFlipped() : localTex);
+            }
+            else
+            {
+                quad.setTexRect(mirrored ? rect.hFlipped() : rect);
+            }
+        }
+        else if (bmSizeHires.x && bmSizeHires.y && bmSize.x && bmSize.y)
         {
             FloatRect rectHires(rect.x * bmSizeHires.x / bmSize.x,
                                 rect.y * bmSizeHires.y / bmSize.y,
@@ -583,14 +607,13 @@ void Sprite::setBitmap(Bitmap *bitmap)
     if (nullOrDisposed(bitmap))
     {
         p->bitmap = 0;
+        p->pagedSinglePage = -1;
         return;
     }
     
     p->bitmapDispCon = bitmap->wasDisposed.connect(&SpritePrivate::bitmapDisposal, p);
     
-    /* Don't call ensureNonMega() — mega surface bitmaps are
-     * supported for sprites via on-demand src_rect uploading
-     * in draw(). */
+    /* Oversized bitmaps are split into GPU pages and drawn directly from them. */
     
     *p->srcRect = bitmap->rect();
     p->onSrcRectChange();
@@ -1018,10 +1041,16 @@ void Sprite::draw()
             }
 #endif
             TEX::setSmooth(scalingMethod == Bilinear);
-            Quad &q = shState->gpQuad();
 
-            if (p->wave.active)
+            if (!p->wave.active && p->pagedSinglePage >= 0)
             {
+                p->bitmap->bindPageTex(p->pagedSinglePage, *base);
+                applyPageBush(p->pagedSingleBounds);
+                p->quad.draw();
+            }
+            else if (p->wave.active)
+            {
+                Quad &q = shState->gpQuad();
                 const size_t waveCount = p->wave.qArray.count();
                 grid.forEachSlice(srcX, srcY, srcW, srcH, [&](const BitmapPageSlice &s) {
                     p->bitmap->bindPageTex(s.pageIndex, *base);
@@ -1060,40 +1089,25 @@ void Sprite::draw()
             }
             else
             {
-                BitmapPageSlice single;
-                if (grid.singlePage(srcX, srcY, srcW, srcH, single))
-                {
-                    p->bitmap->bindPageTex(single.pageIndex, *base);
-                    applyPageBush(single.pageBounds);
-                    FloatRect texRect((float)single.localRect.x,
-                                      (float)single.localRect.y,
-                                      (float)single.localRect.w,
-                                      (float)single.localRect.h);
-                    q.setTexPosRect(p->mirrored ? texRect.hFlipped() : texRect,
-                                    FloatRect(0, 0, (float)srcW, (float)srcH));
-                    q.draw();
-                }
-                else
-                {
-                    grid.forEachSlice(srcX, srcY, srcW, srcH, [&](const BitmapPageSlice &s) {
-                        p->bitmap->bindPageTex(s.pageIndex, *base);
-                        applyPageBush(s.pageBounds);
+                Quad &q = shState->gpQuad();
+                grid.forEachSlice(srcX, srcY, srcW, srcH, [&](const BitmapPageSlice &s) {
+                    p->bitmap->bindPageTex(s.pageIndex, *base);
+                    applyPageBush(s.pageBounds);
 
-                        float posX = p->mirrored
-                            ? (float)((srcX + srcW) - (s.globalRect.x + s.globalRect.w))
-                            : (float)(s.globalRect.x - srcX);
-                        float posY = (float)(s.globalRect.y - srcY);
-                        FloatRect texRect((float)s.localRect.x,
-                                          (float)s.localRect.y,
-                                          (float)s.localRect.w,
-                                          (float)s.localRect.h);
-                        FloatRect posRect(posX, posY,
-                                          (float)s.globalRect.w,
-                                          (float)s.globalRect.h);
-                        q.setTexPosRect(p->mirrored ? texRect.hFlipped() : texRect, posRect);
-                        q.draw();
-                    });
-                }
+                    float posX = p->mirrored
+                        ? (float)((srcX + srcW) - (s.globalRect.x + s.globalRect.w))
+                        : (float)(s.globalRect.x - srcX);
+                    float posY = (float)(s.globalRect.y - srcY);
+                    FloatRect texRect((float)s.localRect.x,
+                                      (float)s.localRect.y,
+                                      (float)s.localRect.w,
+                                      (float)s.localRect.h);
+                    FloatRect posRect(posX, posY,
+                                      (float)s.globalRect.w,
+                                      (float)s.globalRect.h);
+                    q.setTexPosRect(p->mirrored ? texRect.hFlipped() : texRect, posRect);
+                    q.draw();
+                });
             }
 
             TEX::setSmooth(false);
