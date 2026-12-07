@@ -393,6 +393,22 @@ def assert_loader_filter_decides
             'a loader that takes only .rb files outside dot folders')
 end
 
+def assert_unsorted_loader_gets_the_windows_order
+  FileUtils.rm_rf('Data/Scripts')
+  names = %w[a.rb B.rb c.rb 010_x.rb 001_y.rb 999_Main.rb 050_z.rb 002_w.rb 020_v.rb 005_u.rb]
+  names.reverse_each { |name| write("Data/Scripts/#{name}", name) }
+  windows = %w[001_y.rb 002_w.rb 005_u.rb 010_x.rb 020_v.rb 050_z.rb 999_Main.rb a.rb B.rb c.rb]
+
+  { 'foreach' => 'Dir.foreach(path) { |f| eval(File.read(path + "/" + f), nil, f) if f.end_with?(".rb") }',
+    'entries' => 'Dir.entries(path).each { |f| eval(File.read(path + "/" + f), nil, f) if f.end_with?(".rb") }',
+    'children' => 'Dir.children(path).each { |f| eval(File.read(path + "/" + f), nil, f) }',
+    'each_child' => 'Dir.each_child(path) { |f| eval(File.read(path + "/" + f), nil, f) }' }.each do |call, body|
+    loader = "def load_scripts_from_folder(path)\n  #{body}\nend\n"
+    out = MKXPScriptFolder.expand([section('Main', "#{loader}#{CALL}")], 0)
+    assert_eq(out && out.drop(1).map { |s| s[1] }, windows, "a loader that does not sort Dir.#{call}")
+  end
+end
+
 def assert_extractor_shape
   FileUtils.rm_rf('Data/Scripts')
   write('Data/Scripts/001_a.rb', 'a')
@@ -432,9 +448,10 @@ Dir.mktmpdir do |dir|
     assert_loader_that_cannot_run_takes_the_rb_files
     assert_loader_with_other_eval_runs_no_file
     assert_loader_keeps_the_encoding_of_the_section
+    assert_unsorted_loader_gets_the_windows_order
     assert_extractor_shape
     assert_no_split
   end
 end
 
-test_passed('script_folder', 57)
+test_passed('script_folder', 61)
