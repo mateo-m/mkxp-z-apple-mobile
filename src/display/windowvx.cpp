@@ -820,8 +820,28 @@ struct WindowVXPrivate
 				shader.setTranslation(contTrans);
 
 				TEX::setSmooth(false); // XXX
-				contents->bindTex(shader);
-				contentsQuad.draw();
+				if (contents->isPaged())
+				{
+					Quad &q = shState->gpQuad();
+					q.setColor(Vec4(1, 1, 1, contentsOpacity.norm));
+					contents->pageGrid().forEachSlice(
+						contentsOff.x, contentsOff.y,
+						padRect.w, padRect.h,
+						[&](const BitmapPageSlice &s) {
+							contents->bindPageTex(s.pageIndex, shader);
+							q.setTexPosRect(
+								FloatRect((float)s.localRect.x, (float)s.localRect.y,
+								          (float)s.localRect.w, (float)s.localRect.h),
+								FloatRect((float)s.globalRect.x, (float)s.globalRect.y,
+								          (float)s.globalRect.w, (float)s.globalRect.h));
+							q.draw();
+						});
+				}
+				else
+				{
+					contents->bindTex(shader);
+					contentsQuad.draw();
+				}
 			}
 
 			glState.scissorBox.pop();

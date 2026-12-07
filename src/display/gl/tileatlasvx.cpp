@@ -267,6 +267,17 @@ static void doBlit(Bitmap *bm, const IntRect &src, const Vec2i &dst)
 	if (!SDL_IntersectRect(&_src, &bmr, &_src))
 		return;
 
+	if (bm->isPaged())
+	{
+		bm->pageGrid().forEachSlice(_src.x, _src.y, _src.w, _src.h, [&](const BitmapPageSlice &s) {
+			GLMeta::blitSource(bm->pageAt(s.pageIndex));
+			GLMeta::blitRectangle(
+				IntRect(s.localRect.x, s.localRect.y, s.localRect.w, s.localRect.h),
+				Vec2i(_dst.x + (s.globalRect.x - _src.x), _dst.y + (s.globalRect.y - _src.y)));
+		});
+		return;
+	}
+
 	GLMeta::blitRectangle(_src, _dst);
 }
 
@@ -316,7 +327,8 @@ void build(TEXFBO &tf, Bitmap *bitmaps[BM_COUNT])
 #define EXEC_BLITS(part) \
 	if (!nullOrDisposed(bm = bitmaps[BM_##part])) \
 	{ \
-		GLMeta::blitSource(bm->getGLTypes()); \
+		if (!bm->isPaged()) \
+			GLMeta::blitSource(bm->getGLTypes()); \
 		for (size_t i = 0; i < blits##part##N; ++i) \
 		{\
 			const IntRect &src = blits##part[i].src; \

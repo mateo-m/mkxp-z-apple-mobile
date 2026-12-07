@@ -433,7 +433,8 @@ struct TilemapPrivate
 		int tsH = tileset->height();
 		atlas.efTilesetH = tsH - (tsH % 32);
 
-		atlas.size = TileAtlas::minSize(atlas.efTilesetH, glState.caps.maxTexSize);
+		int atlasMax = std::min(glState.caps.maxTexSize, glState.caps.realMaxTexSize);
+		atlas.size = TileAtlas::minSize(atlas.efTilesetH, atlasMax);
 
 		if (atlas.size.x < 0)
 			throw Exception(Exception::MKXPError,
@@ -556,6 +557,20 @@ struct TilemapPrivate
 
 		GLMeta::blitBegin(atlas.gl);
 
+		auto blitBitmapToAtlas = [](Bitmap *bm, const IntRect &src, const Vec2i &dst) {
+			if (!bm->isPaged())
+			{
+				GLMeta::blitRectangle(src, dst);
+				return;
+			}
+			bm->pageGrid().forEachSlice(src.x, src.y, src.w, src.h, [&](const BitmapPageSlice &s) {
+				GLMeta::blitSource(bm->pageAt(s.pageIndex));
+				GLMeta::blitRectangle(
+					IntRect(s.localRect.x, s.localRect.y, s.localRect.w, s.localRect.h),
+					Vec2i(dst.x + (s.globalRect.x - src.x), dst.y + (s.globalRect.y - src.y)));
+			});
+		};
+
 		/* Blit autotiles */
 		for (size_t i = 0; i < atlas.usableATs.size(); ++i)
 		{
@@ -572,14 +587,15 @@ struct TilemapPrivate
 				Debug() << "BUG: High-res Tilemap blit autotiles not implemented";
 			}
 
-			GLMeta::blitSource(autotile->getGLTypes());
+			if (!autotile->isPaged())
+				GLMeta::blitSource(autotile->getGLTypes());
 
 			if (atW <= autotileW && tiles.animated && !atlas.smallATs[atInd])
 			{
 				/* Static autotile */
 				for (int j = 0; j < atFrames; ++j)
-					GLMeta::blitRectangle(IntRect(0, 0, blitW, blitH),
-					                      Vec2i(autotileW*j, atInd*autotileH));
+					blitBitmapToAtlas(autotile, IntRect(0, 0, blitW, blitH),
+					                  Vec2i(autotileW*j, atInd*autotileH));
 			}
 			else
 			{
@@ -589,13 +605,13 @@ struct TilemapPrivate
 					int frames = atW/32;
 					for (int j = 0; j < atFrames*autotileH/32; ++j)
 					{
-						GLMeta::blitRectangle(IntRect(32*(j % frames), 0, 32, 32),
-						                      Vec2i(autotileW*(j % atFrames), atInd*autotileH + 32*(j / atFrames)));
+						blitBitmapToAtlas(autotile, IntRect(32*(j % frames), 0, 32, 32),
+						                  Vec2i(autotileW*(j % atFrames), atInd*autotileH + 32*(j / atFrames)));
 					}
 				}
 				else
-					GLMeta::blitRectangle(IntRect(0, 0, blitW, blitH),
-					                      Vec2i(0, atInd*autotileH));
+					blitBitmapToAtlas(autotile, IntRect(0, 0, blitW, blitH),
+					                  Vec2i(0, atInd*autotileH));
 			}
 		}
 
@@ -658,6 +674,29 @@ struct TilemapPrivate
 				GLMeta::subRectImageEnd();
 			}
 
+		}
+		else if (tileset->isPaged())
+		{
+			GLMeta::blitBegin(atlas.gl);
+
+			for (size_t i = 0; i < blits.size(); ++i)
+			{
+				const TileAtlas::Blit &blitOp = blits[i];
+				int w = std::min(tsLaneW, tileset->width() - blitOp.src.x);
+				if (w <= 0 || blitOp.h <= 0)
+					continue;
+				tileset->pageGrid().forEachSlice(
+					blitOp.src.x, blitOp.src.y, w, blitOp.h,
+					[&](const BitmapPageSlice &s) {
+						GLMeta::blitSource(tileset->pageAt(s.pageIndex));
+						GLMeta::blitRectangle(
+							IntRect(s.localRect.x, s.localRect.y, s.localRect.w, s.localRect.h),
+							Vec2i(blitOp.dst.x + (s.globalRect.x - blitOp.src.x),
+							      blitOp.dst.y + (s.globalRect.y - blitOp.src.y)));
+					});
+			}
+
+			GLMeta::blitEnd();
 		}
 		else
 		{

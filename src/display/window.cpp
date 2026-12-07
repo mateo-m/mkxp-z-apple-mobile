@@ -646,8 +646,28 @@ struct WindowPrivate
 
 			shader.setTranslation(efPos + (Vec2i(16) - contentsOffset));
 
-			contents->bindTex(shader);
-			contentsQuad.draw();
+			if (contents->isPaged())
+			{
+				Quad &q = shState->gpQuad();
+				q.setColor(Vec4(1, 1, 1, contentsOpacity.norm));
+				contents->pageGrid().forEachSlice(
+					contentsOffset.x, contentsOffset.y,
+					size.x - 32, size.y - 32,
+					[&](const BitmapPageSlice &s) {
+						contents->bindPageTex(s.pageIndex, shader);
+						q.setTexPosRect(
+							FloatRect((float)s.localRect.x, (float)s.localRect.y,
+							          (float)s.localRect.w, (float)s.localRect.h),
+							FloatRect((float)s.globalRect.x, (float)s.globalRect.y,
+							          (float)s.globalRect.w, (float)s.globalRect.h));
+						q.draw();
+					});
+			}
+			else
+			{
+				contents->bindTex(shader);
+				contentsQuad.draw();
+			}
 		}
 
 		glState.scissorBox.pop();
@@ -770,8 +790,6 @@ void Window::setContents(Bitmap *value)
 	}
 
 	p->contentsDispCon = value->wasDisposed.connect(&WindowPrivate::contentsDisposal, p);
-
-	value->ensureNonMega();
 
 	p->contentsQuad.setTexPosRect(value->rect(), value->rect());
 }

@@ -1457,6 +1457,12 @@ void Graphics::transition(int duration, const char *filename, int vague) {
     
     vague = clamp(vague, 1, 256);
     Bitmap *transMap = *filename ? new Bitmap(filename) : 0;
+    if (transMap && transMap->isPaged()) {
+        Bitmap *scaled = new Bitmap(p->scRes.x, p->scRes.y);
+        scaled->stretchBlt(scaled->rect(), *transMap, transMap->rect(), 255, true);
+        delete transMap;
+        transMap = scaled;
+    }
     
     setBrightness(255);
     

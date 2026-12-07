@@ -892,7 +892,10 @@ void Sprite::draw()
                 Debug() << "BUG: High-res Sprite pattern not implemented";
             }
 
-            shader.setPattern(p->pattern->getGLTypes().tex, Vec2(p->pattern->width(), p->pattern->height()));
+            const TEXFBO &patGL = p->pattern->isPaged()
+                ? p->pattern->pageAt(0)
+                : p->pattern->getGLTypes();
+            shader.setPattern(patGL.tex, Vec2(patGL.width, patGL.height));
             shader.setPatternBlendType(p->patternBlendType);
             shader.setPatternTile(p->patternTile);
             shader.setPatternZoom(p->patternZoom);
@@ -985,36 +988,122 @@ void Sprite::draw()
     }
     
     glState.blendMode.pushSet(p->blendType);
-    
-    /* Mega surface path: upload only the visible src_rect
-     * region to a temp GL texture and bind that. */
-    bool isMega = p->bitmap->megaSurface() != nullptr;
-    FloatRect savedTexRect;
-    
-    if (isMega)
+
+    if (p->bitmap->isPaged())
     {
-        IntRect megaSrc(
-            (int)p->adjustedSrcRect.x,
-            (int)p->adjustedSrcRect.y,
-            (int)p->adjustedSrcRect.w,
-            (int)p->adjustedSrcRect.h);
-        
-        if (!p->bitmap->bindTexMega(*base, megaSrc))
+        const BitmapPageGrid &grid = p->bitmap->pageGrid();
+        int srcX = (int)p->adjustedSrcRect.x;
+        int srcY = (int)p->adjustedSrcRect.y;
+        int srcW = (int)p->adjustedSrcRect.w;
+        int srcH = (int)p->adjustedSrcRect.h;
+
+        if (srcW > 0 && srcH > 0)
         {
-            glState.blendMode.pop();
-            return;
+            auto applyPageBush = [&](const BitmapPageRect &pb) {
+                if (renderEffect && p->bushDepth > 0)
+                {
+                    BushPageParams bp = transformBushForPage(
+                        p->bushY, p->bushSlope, p->bushIntercept,
+                        grid.totalW, grid.totalH, pb);
+                    shState->shaders().sprite.setBushDepth(
+                        p->bushY, p->bushUnder, bp.slope, bp.intercept);
+                }
+            };
+
+#ifdef MKXPZ_SSL
+            if (scalingMethod == xBRZ)
+            {
+                XbrzShader &shader = shState->shaders().xbrz;
+                shader.setTargetScale(Vec2((float)(shState->config().xbrzScalingFactor), (float)(shState->config().xbrzScalingFactor)));
+            }
+#endif
+            TEX::setSmooth(scalingMethod == Bilinear);
+            Quad &q = shState->gpQuad();
+
+            if (p->wave.active)
+            {
+                const size_t waveCount = p->wave.qArray.count();
+                grid.forEachSlice(srcX, srcY, srcW, srcH, [&](const BitmapPageSlice &s) {
+                    p->bitmap->bindPageTex(s.pageIndex, *base);
+                    applyPageBush(s.pageBounds);
+
+                    float u0 = p->mirrored
+                        ? (float)((srcX + srcW) - (s.globalRect.x + s.globalRect.w)) / (float)srcW
+                        : (float)(s.globalRect.x - srcX) / (float)srcW;
+                    float u1 = p->mirrored
+                        ? (float)((srcX + srcW) - s.globalRect.x) / (float)srcW
+                        : (float)(s.globalRect.x + s.globalRect.w - srcX) / (float)srcW;
+
+                    for (size_t k = 0; k < waveCount; ++k)
+                    {
+                        const SVertex &v0 = p->wave.qArray.vertices[k * 4 + 0];
+                        const SVertex &v2 = p->wave.qArray.vertices[k * 4 + 2];
+                        float wx0 = v0.pos.x;
+                        float wx1 = v2.pos.x;
+                        float gy0 = std::max((float)s.globalRect.y, (float)srcY + v0.pos.y);
+                        float gy1 = std::min((float)(s.globalRect.y + s.globalRect.h), (float)srcY + v2.pos.y);
+                        if (gy1 <= gy0)
+                            continue;
+
+                        FloatRect texRect((float)s.localRect.x,
+                                          gy0 - (float)s.pageBounds.y,
+                                          (float)s.localRect.w,
+                                          gy1 - gy0);
+                        FloatRect posRect(wx0 + (wx1 - wx0) * u0,
+                                          gy0 - (float)srcY,
+                                          (wx1 - wx0) * (u1 - u0),
+                                          gy1 - gy0);
+                        q.setTexPosRect(p->mirrored ? texRect.hFlipped() : texRect, posRect);
+                        q.draw();
+                    }
+                });
+            }
+            else
+            {
+                BitmapPageSlice single;
+                if (grid.singlePage(srcX, srcY, srcW, srcH, single))
+                {
+                    p->bitmap->bindPageTex(single.pageIndex, *base);
+                    applyPageBush(single.pageBounds);
+                    FloatRect texRect((float)single.localRect.x,
+                                      (float)single.localRect.y,
+                                      (float)single.localRect.w,
+                                      (float)single.localRect.h);
+                    q.setTexPosRect(p->mirrored ? texRect.hFlipped() : texRect,
+                                    FloatRect(0, 0, (float)srcW, (float)srcH));
+                    q.draw();
+                }
+                else
+                {
+                    grid.forEachSlice(srcX, srcY, srcW, srcH, [&](const BitmapPageSlice &s) {
+                        p->bitmap->bindPageTex(s.pageIndex, *base);
+                        applyPageBush(s.pageBounds);
+
+                        float posX = p->mirrored
+                            ? (float)((srcX + srcW) - (s.globalRect.x + s.globalRect.w))
+                            : (float)(s.globalRect.x - srcX);
+                        float posY = (float)(s.globalRect.y - srcY);
+                        FloatRect texRect((float)s.localRect.x,
+                                          (float)s.localRect.y,
+                                          (float)s.localRect.w,
+                                          (float)s.localRect.h);
+                        FloatRect posRect(posX, posY,
+                                          (float)s.globalRect.w,
+                                          (float)s.globalRect.h);
+                        q.setTexPosRect(p->mirrored ? texRect.hFlipped() : texRect, posRect);
+                        q.draw();
+                    });
+                }
+            }
+
+            TEX::setSmooth(false);
         }
-        
-        /* The temp texture contains just the src_rect region
-         * starting at (0,0), so adjust quad tex coords. */
-        savedTexRect = p->adjustedSrcRect;
-        FloatRect megaTexRect(0, 0, megaSrc.w, megaSrc.h);
-        p->quad.setTexRect(p->mirrored ? megaTexRect.hFlipped() : megaTexRect);
+
+        glState.blendMode.pop();
+        return;
     }
-    else
-    {
-        p->bitmap->bindTex(*base, false);
-    }
+
+    p->bitmap->bindTex(*base, false);
 
 #ifdef MKXPZ_SSL
     if (scalingMethod == xBRZ)
@@ -1032,10 +1121,6 @@ void Sprite::draw()
         p->quad.draw();
     
     TEX::setSmooth(false);
-
-    /* Restore quad tex coords after mega surface rendering */
-    if (isMega)
-        p->quad.setTexRect(p->mirrored ? savedTexRect.hFlipped() : savedTexRect);
 
     glState.blendMode.pop();
 }

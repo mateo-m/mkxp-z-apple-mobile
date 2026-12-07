@@ -198,8 +198,6 @@ void Plane::setBitmap(Bitmap *value)
 	}
 
 	p->bitmapDispCon = value->wasDisposed.connect(&PlanePrivate::bitmapDisposal, p);
-
-	value->ensureNonMega();
 }
 
 void Plane::setOX(int value)
@@ -306,6 +304,84 @@ void Plane::draw()
 	}
 
 	glState.blendMode.pushSet(p->blendType);
+
+	if (p->bitmap->isPaged())
+	{
+		if (p->zoomX > 0 && p->zoomY > 0)
+		{
+			const int bmW = p->bitmap->width();
+			const int bmH = p->bitmap->height();
+			const float sw = bmW * p->zoomX;
+			const float sh = bmH * p->zoomY;
+			const float wox = fwrap((float)(p->sceneGeo.orig.x + p->ox), sw);
+			const float woy = fwrap((float)(p->sceneGeo.orig.y + p->oy), sh);
+			const int vpw = p->sceneGeo.rect.w;
+			const int vph = p->sceneGeo.rect.h;
+			const float vx0 = (float)p->sceneGeo.rect.x;
+			const float vy0 = (float)p->sceneGeo.rect.y;
+
+			if (vpw > 0 && vph > 0 && sw > 0 && sh > 0)
+			{
+				const int tilesX = (int)ceilf((vpw - sw + wox) / sw) + 1;
+				const int tilesY = (int)ceilf((vph - sh + woy) / sh) + 1;
+
+				glState.scissorTest.pushSet(true);
+				glState.scissorBox.push();
+				glState.scissorBox.setIntersect(p->sceneGeo.rect);
+
+				Quad &q = shState->gpQuad();
+				const BitmapPageGrid &grid = p->bitmap->pageGrid();
+
+				for (int ty = 0; ty < tilesY; ++ty)
+				{
+					float tileY = ty * sh - woy;
+					float visY0 = std::max(0.0f, tileY);
+					float visY1 = std::min((float)vph, tileY + sh);
+					if (visY1 <= visY0)
+						continue;
+
+					int srcY0 = clamp((int)floorf((visY0 - tileY) / p->zoomY), 0, bmH);
+					int srcY1 = clamp((int)ceilf((visY1 - tileY) / p->zoomY), 0, bmH);
+					if (srcY1 <= srcY0)
+						continue;
+
+					for (int tx = 0; tx < tilesX; ++tx)
+					{
+						float tileX = tx * sw - wox;
+						float visX0 = std::max(0.0f, tileX);
+						float visX1 = std::min((float)vpw, tileX + sw);
+						if (visX1 <= visX0)
+							continue;
+
+						int srcX0 = clamp((int)floorf((visX0 - tileX) / p->zoomX), 0, bmW);
+						int srcX1 = clamp((int)ceilf((visX1 - tileX) / p->zoomX), 0, bmW);
+						if (srcX1 <= srcX0)
+							continue;
+
+						grid.forEachSlice(srcX0, srcY0, srcX1 - srcX0, srcY1 - srcY0, [&](const BitmapPageSlice &s) {
+							p->bitmap->bindPageTex(s.pageIndex, *base);
+							FloatRect texRect((float)s.localRect.x,
+							                  (float)s.localRect.y,
+							                  (float)s.localRect.w,
+							                  (float)s.localRect.h);
+							FloatRect posRect(vx0 + tileX + s.globalRect.x * p->zoomX,
+							                  vy0 + tileY + s.globalRect.y * p->zoomY,
+							                  s.globalRect.w * p->zoomX,
+							                  s.globalRect.h * p->zoomY);
+							q.setTexPosRect(texRect, posRect);
+							q.draw();
+						});
+					}
+				}
+
+				glState.scissorBox.pop();
+				glState.scissorTest.pop();
+			}
+		}
+
+		glState.blendMode.pop();
+		return;
+	}
 
 	p->bitmap->bindTex(*base);
 

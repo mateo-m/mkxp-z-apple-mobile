@@ -53,7 +53,7 @@ game, which is the only way to reach the drawing code.
 | --- | --- |
 | `harness.rb` | Assertions and result reporting. |
 | `mkxp.json` | Config that turns the folder into a game. |
-| `mega_bitmap.rb` | Mega-surface suite. |
+| `mega_bitmap.rb` | Paged GPU bitmap suite. |
 | `ruby_compat.rb` | Behaviour every bundled interpreter must share. |
 | `safe_write.rb` | A save that stops half way keeps the old file, and the folder lists hide the temp file, on each bundled interpreter. |
 | `save_repair.rb` | A save with a broken sound name saves no sound, `save_data` too, a save with Shift_JIS symbols goes through, only a file with a `Game_System` that the game reads to the end counts as a save load, in Essentials 19 and later `Game.load` is the save load, a script that wraps `Game.load` after the engine does not make a loop, a block given to `Game.load` reaches the game, and the host gets one report for each kind of fault, on each bundled interpreter. |
@@ -274,17 +274,17 @@ operation, the line becomes `ok` on its own.
 A suite prints one line per check. Compare a run before a change with
 a run after it, and `diff` shows what moved.
 
-## Mega surfaces
+## Paged GPU bitmaps
 
-A bitmap too large for one GPU texture stays in main memory as an
-SDL surface. Every drawing operation then needs a second
-implementation that works on the CPU, and those are the paths the
-mega suite covers.
+A bitmap too large for one GPU texture splits into a grid of GPU
+page textures in `src/display/bitmap.cpp`. `mega?` stays `false`, and
+every drawing operation and display consumer handles the page grid
+directly on the GPU.
 
 The suites do not build huge bitmaps to reach those paths. They set
 `maxTextureSize` in `mkxp.json` instead, which lowers the size at
-which the engine switches to a mega surface. Keep that value above
-the screen size. Below it, ordinary rendering starts taking the mega
+which the engine splits a bitmap into pages. Keep that value above
+the screen size. Below it, ordinary rendering starts taking the paged
 paths too, and a failure no longer says which path broke.
 
 ## Writing an in-engine suite
