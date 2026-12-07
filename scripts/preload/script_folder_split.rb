@@ -205,7 +205,10 @@ module MKXPScriptFolder
       end
 
       def self.each_child(path, &block)
+        return children(path).each unless block
+
         children(path).each(&block)
+        nil
       end
 
       def self.entries(path)
@@ -217,7 +220,10 @@ module MKXPScriptFolder
       end
 
       def self.foreach(path, &block)
+        return entries(path).each unless block
+
         entries(path).each(&block)
+        nil
       end
 
       def self.windows_order(names)

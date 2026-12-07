@@ -1634,8 +1634,6 @@ static VALUE expandScriptFolderBody(VALUE args) {
                       rb_ary_entry(args, 0), rb_ary_entry(args, 1));
 }
 
-// See scripts/preload/script_folder_split.rb. Returns nil when the
-// section at mainIndex is not the Data/Scripts loader.
 // A game loader can eval a file that is not Ruby after the file that
 // runs the game, for example a readme.txt or a Windows desktop.ini.
 // The game loop never returns, so Windows never runs that file, and
@@ -1646,15 +1644,19 @@ static long lastRubyFileSection(VALUE scriptArray, long loaderIndex, long lastIn
         if (!RB_TYPE_P(script, RUBY_T_ARRAY))
             continue;
         VALUE name = rb_ary_entry(script, 1);
-        if (!RB_TYPE_P(name, RUBY_T_STRING))
+        VALUE code = rb_ary_entry(script, 3);
+        if (!RB_TYPE_P(name, RUBY_T_STRING) || !RB_TYPE_P(code, RUBY_T_STRING))
             continue;
         long length = RSTRING_LEN(name);
-        if (length >= 3 && SDL_strncasecmp(RSTRING_PTR(name) + length - 3, ".rb", 3) == 0)
+        if (length >= 3 && SDL_strncasecmp(RSTRING_PTR(name) + length - 3, ".rb", 3) == 0 &&
+            rubySourceHasCode(RSTRING_PTR(code), RSTRING_LEN(code)))
             return index;
     }
     return lastIndex;
 }
 
+// See scripts/preload/script_folder_split.rb. Returns nil when the
+// section at mainIndex is not the Data/Scripts loader.
 static VALUE expandScriptFolderLoader(VALUE scriptArray, long mainIndex) {
     if (!rb_const_defined(rb_cObject, rb_intern("MKXPScriptFolder")))
         return Qnil;

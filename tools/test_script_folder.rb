@@ -407,6 +407,8 @@ def assert_unsorted_loader_gets_the_windows_order
     out = MKXPScriptFolder.expand([section('Main', "#{loader}#{CALL}")], 0)
     assert_eq(out && out.drop(1).map { |s| s[1] }, windows, "a loader that does not sort Dir.#{call}")
   end
+  assert_eq(MKXPScriptFolder::FileList::Dir.foreach('Data/Scripts') {}, nil, 'Dir.foreach returns nil after a block')
+  assert_eq(MKXPScriptFolder::FileList::Dir.each_child('Data/Scripts') {}, nil, 'Dir.each_child returns nil after a block')
 end
 
 def assert_extractor_shape
@@ -454,4 +456,4 @@ Dir.mktmpdir do |dir|
   end
 end
 
-test_passed('script_folder', 61)
+test_passed('script_folder', 63)
