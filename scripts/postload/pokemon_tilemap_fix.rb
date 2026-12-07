@@ -95,6 +95,10 @@ module MKXPTilePages
       @bitmaps[0]
     end
 
+    def paged?
+      @bitmaps.length > 1
+    end
+
     def disposed?
       @bitmaps.empty? || !@bitmaps[0] || @bitmaps[0].disposed?
     end
@@ -558,6 +562,10 @@ module MKXPTilesetPatch
       source.dispose if sheet.copied?
       mkxp_sheets[filename] = sheet
       self[filename] = sheet.first
+      # MakerStudio replaces set_src_rect after this patch. It sends a tile
+      # of a wrapped tileset back to the method it replaced, which is the
+      # paged lookup below. Its own math sees only the first page.
+      @bitmap_wraps[filename] = sheet.paged?
       @load_counts[filename] = 1
     end
   end

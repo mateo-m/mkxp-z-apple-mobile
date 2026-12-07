@@ -27,7 +27,8 @@ ROOT = File.expand_path('..', __dir__)
 PATCH = File.join(ROOT, 'scripts', 'postload', 'pokemon_tilemap_fix.rb')
 
 SCENARIOS = %w[immediate deferred no_helper legacy legacy_wide_map small_gpu
-                watcher_stops_legacy watcher_stops_plain real_max_size].freeze
+                watcher_stops_legacy watcher_stops_plain real_max_size
+                game_src_rect_override].freeze
 
 require_relative 'assertion_count'
 
@@ -1143,6 +1144,71 @@ def scenario_real_max_size
   assert_eq(MKXPTilePages.texture_limit, 16_384, 'real limit: falls back when unavailable')
 end
 
+# MakerStudio (Pokemon Cultivation 0.3) replaces set_src_rect after the
+# patch is in. Its own math reads only the stored bitmap, and it gives a
+# tileset that the stock renderer marks as wrapped back to the method it
+# replaced.
+GAME_SRC_RECT_OVERRIDE = <<~'RUBY'
+  class TilemapRenderer::TilesetBitmaps
+    alias game_classic_set_src_rect set_src_rect
+
+    def set_src_rect(tile, tile_id)
+      bitmap = @bitmaps[tile.filename]
+      return game_classic_set_src_rect(tile, tile_id) unless bitmap
+      return game_classic_set_src_rect(tile, tile_id) if @bitmap_wraps[tile.filename]
+
+      columns = [bitmap.width / 32, 1].max
+      index = tile_id - TilemapRenderer::TILESET_START_ID
+      tile.src_rect.x = (index % columns) * 32
+      tile.src_rect.y = (index / columns) * 32
+    end
+  end
+RUBY
+
+def scenario_game_src_rect_override
+  define_renderer!
+  define_helper!
+  load_patch
+  eval(GAME_SRC_RECT_OVERRIDE, TOPLEVEL_BINDING, __FILE__, __LINE__) # rubocop:disable Security/Eval
+
+  renderer = TilemapRenderer.new(:viewport)
+  $tileset_files['tall'] = Bitmap.new(256, 25_600)
+  renderer.tilesets.add('tall')
+  pages = renderer.tilesets.mkxp_sheets['tall'].bitmaps
+  tile = new_tile('tall')
+  # TileSprite#set_bitmap gives each tile the stored bitmap and a
+  # one-tile rect before the renderer asks for the position.
+  tile.bitmap = renderer.tilesets['tall']
+  tile.src_rect.set(0, 0, 32, 32)
+
+  renderer.tilesets.set_src_rect(tile, tile_id_for(2, 300))
+  assert_eq(tile.bitmap.equal?(pages[1]), true, 'game override: a tile past page 1 moves to page 2')
+  assert_eq(tile.src_rect.to_a, [64, 1408, 32, 32], 'game override: the rect is inside page 2')
+
+  renderer.tilesets.set_src_rect(tile, tile_id_for(1, 3))
+  assert_eq(tile.bitmap.equal?(pages[0]), true, 'game override: a tile on page 1 moves back')
+  assert_eq(tile.src_rect.to_a, [32, 96, 32, 32], 'game override: the rect is inside page 1')
+
+  # Remove and add again: the new sheet is still paged.
+  renderer.tilesets.remove('tall')
+  $tileset_files['tall'] = Bitmap.new(256, 25_600)
+  renderer.tilesets.add('tall')
+  pages = renderer.tilesets.mkxp_sheets['tall'].bitmaps
+  tile.bitmap = renderer.tilesets['tall']
+  renderer.tilesets.set_src_rect(tile, tile_id_for(2, 300))
+  assert_eq(tile.bitmap.equal?(pages[1]), true, 'game override: after a reload, the tile moves to page 2')
+
+  # A 512-wide tileset fits on one page with no copy, so the game's own
+  # 16-column math runs. The paged lookup would give [160, 224].
+  $tileset_files['wide'] = Bitmap.new(512, 4096)
+  renderer.tilesets.add('wide')
+  wide = new_tile('wide')
+  wide.bitmap = renderer.tilesets['wide']
+  wide.src_rect.set(0, 0, 32, 32)
+  renderer.tilesets.set_src_rect(wide, tile_id_for(5, 7))
+  assert_eq(wide.src_rect.to_a, [416, 96, 32, 32], 'game override: a one-page tileset keeps the game math')
+end
+
 #===============================================================================
 
 def run_all
@@ -1175,6 +1241,7 @@ when 'small_gpu' then scenario_small_gpu
 when 'watcher_stops_legacy' then scenario_watcher_stops_legacy
 when 'watcher_stops_plain'  then scenario_watcher_stops_plain
 when 'real_max_size'        then scenario_real_max_size
+when 'game_src_rect_override' then scenario_game_src_rect_override
 else
   warn "unknown scenario #{ARGV[0].inspect}"
   exit 1
