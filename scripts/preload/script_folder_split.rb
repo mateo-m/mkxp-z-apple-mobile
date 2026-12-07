@@ -197,17 +197,19 @@ module MKXPScriptFolder
       end
     end
 
+    # NTFS lists a folder sorted, and APFS lists it in hash order. So a
+    # loader that does not sort its files gets the Windows order.
     module Dir
       def self.children(path)
-        ::Dir.children(path)
+        windows_order(::Dir.children(path))
       end
 
       def self.each_child(path, &block)
-        ::Dir.each_child(path, &block)
+        children(path).each(&block)
       end
 
       def self.entries(path)
-        ::Dir.entries(path)
+        windows_order(::Dir.entries(path))
       end
 
       def self.exist?(path)
@@ -215,7 +217,11 @@ module MKXPScriptFolder
       end
 
       def self.foreach(path, &block)
-        ::Dir.foreach(path, &block)
+        entries(path).each(&block)
+      end
+
+      def self.windows_order(names)
+        names.sort_by { |name| [name.upcase, name] }
       end
     end
 
