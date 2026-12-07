@@ -1189,14 +1189,24 @@ def scenario_game_src_rect_override
   assert_eq(tile.bitmap.equal?(pages[0]), true, 'game override: a tile on page 1 moves back')
   assert_eq(tile.src_rect.to_a, [32, 96, 32, 32], 'game override: the rect is inside page 1')
 
-  # A tileset that fits in one texture keeps the game's own math.
-  $tileset_files['small'] = Bitmap.new(256, 4096)
-  renderer.tilesets.add('small')
-  small = new_tile('small')
-  small.bitmap = renderer.tilesets['small']
-  small.src_rect.set(0, 0, 32, 32)
-  renderer.tilesets.set_src_rect(small, tile_id_for(5, 7))
-  assert_eq(small.src_rect.to_a, [160, 224, 32, 32], 'game override: a one-page tileset is unchanged')
+  # Remove and add again: the new sheet is still paged.
+  renderer.tilesets.remove('tall')
+  $tileset_files['tall'] = Bitmap.new(256, 25_600)
+  renderer.tilesets.add('tall')
+  pages = renderer.tilesets.mkxp_sheets['tall'].bitmaps
+  tile.bitmap = renderer.tilesets['tall']
+  renderer.tilesets.set_src_rect(tile, tile_id_for(2, 300))
+  assert_eq(tile.bitmap.equal?(pages[1]), true, 'game override: after a reload, the tile moves to page 2')
+
+  # A 512-wide tileset fits on one page with no copy, so the game's own
+  # 16-column math runs. The paged lookup would give [160, 224].
+  $tileset_files['wide'] = Bitmap.new(512, 4096)
+  renderer.tilesets.add('wide')
+  wide = new_tile('wide')
+  wide.bitmap = renderer.tilesets['wide']
+  wide.src_rect.set(0, 0, 32, 32)
+  renderer.tilesets.set_src_rect(wide, tile_id_for(5, 7))
+  assert_eq(wide.src_rect.to_a, [416, 96, 32, 32], 'game override: a one-page tileset keeps the game math')
 end
 
 #===============================================================================
