@@ -53,6 +53,7 @@
 
 #include <math.h>
 #include <algorithm>
+#include <functional>
 
 extern "C" {
 #include "libnsgif/libnsgif.h"
@@ -1564,52 +1565,103 @@ static void stretchBltPaged(
     bool smooth,
     bool touchesTainted)
 {
+    IntRect srcR = sourceRect;
+    IntRect dstR = destRect;
+    if (srcR.w < 0)
+    {
+        srcR.x += srcR.w;
+        srcR.w = -srcR.w;
+        dstR.x += dstR.w;
+        dstR.w = -dstR.w;
+    }
+    if (srcR.h < 0)
+    {
+        srcR.y += srcR.h;
+        srcR.h = -srcR.h;
+        dstR.y += dstR.h;
+        dstR.h = -dstR.h;
+    }
+    if (srcR.w <= 0 || srcR.h <= 0 || dstR.w == 0 || dstR.h == 0)
+        return;
+
     const BitmapPageGrid dstGrid = dstP->isPaged()
         ? dstP->pageGrid
         : BitmapPageGrid::build(dstP->totalWidth(), dstP->totalHeight(),
                                 std::max(dstP->totalWidth(), dstP->totalHeight()));
-    const IntRect dstNorm = normalizedRect(destRect);
-    const float scaleX = (float)destRect.w / (float)sourceRect.w;
-    const float scaleY = (float)destRect.h / (float)sourceRect.h;
+    const IntRect dstNorm = normalizedRect(dstR);
+    const float scaleX = (float)dstR.w / (float)srcR.w;
+    const float scaleY = (float)dstR.h / (float)srcR.h;
+    const int pageLimit = effectivePageLimit();
 
     SDL_Surface *srcSurf = source.megaSurface();
     if (srcSurf)
     {
-        BitmapPageGrid srcGrid = BitmapPageGrid::build(srcSurf->w, srcSurf->h, effectivePageLimit());
-        TexPoolGuard poolGuard;
-        srcGrid.forEachSlice(sourceRect.x, sourceRect.y, sourceRect.w, sourceRect.h, [&](const BitmapPageSlice &s) {
-            TEXFBO &chunkTex = poolGuard.request(s.globalRect.w, s.globalRect.h);
+        BitmapPageGrid srcGrid = BitmapPageGrid::build(srcSurf->w, srcSurf->h, pageLimit);
+
+        auto uploadSurfChunk = [&](int ux, int uy, int uw, int uh, TEXFBO &chunkTex) {
             TEX::bind(chunkTex.tex);
             if (::gl.unpack_subimage && srcSurf->pitch == srcSurf->w * 4)
             {
                 ::gl.PixelStorei(GL_UNPACK_ROW_LENGTH, srcSurf->w);
-                ::gl.PixelStorei(GL_UNPACK_SKIP_PIXELS, s.globalRect.x);
-                ::gl.PixelStorei(GL_UNPACK_SKIP_ROWS, s.globalRect.y);
-                TEX::uploadSubImage(0, 0, s.globalRect.w, s.globalRect.h, srcSurf->pixels, GL_RGBA);
+                ::gl.PixelStorei(GL_UNPACK_SKIP_PIXELS, ux);
+                ::gl.PixelStorei(GL_UNPACK_SKIP_ROWS, uy);
+                TEX::uploadSubImage(0, 0, uw, uh, srcSurf->pixels, GL_RGBA);
                 GLMeta::subRectImageEnd();
             }
             else
             {
-                std::vector<uint8_t> tmp((size_t)s.globalRect.w * s.globalRect.h * 4);
-                for (int r = 0; r < s.globalRect.h; ++r)
+                std::vector<uint8_t> tmp((size_t)uw * uh * 4);
+                for (int r = 0; r < uh; ++r)
                 {
                     const uint8_t *row = (const uint8_t *)srcSurf->pixels
-                        + (size_t)(s.globalRect.y + r) * srcSurf->pitch
-                        + (size_t)s.globalRect.x * 4;
-                    memcpy(tmp.data() + (size_t)r * s.globalRect.w * 4, row, (size_t)s.globalRect.w * 4);
+                        + (size_t)(uy + r) * srcSurf->pitch
+                        + (size_t)ux * 4;
+                    memcpy(tmp.data() + (size_t)r * uw * 4, row, (size_t)uw * 4);
                 }
-                TEX::uploadImage(s.globalRect.w, s.globalRect.h, tmp.data(), GL_RGBA);
+                TEX::uploadImage(uw, uh, tmp.data(), GL_RGBA);
+            }
+        };
+
+        std::function<void(int, int, int, int)> emitSurfSub = [&](int gx, int gy, int gw, int gh) {
+            const int padL = (smooth && gx > 0) ? 1 : 0;
+            const int padR = (smooth && gx + gw < srcSurf->w) ? 1 : 0;
+            const int padT = (smooth && gy > 0) ? 1 : 0;
+            const int padB = (smooth && gy + gh < srcSurf->h) ? 1 : 0;
+
+            if (gw + padL + padR > pageLimit && gw > 1)
+            {
+                int half = gw / 2;
+                emitSurfSub(gx, gy, half, gh);
+                emitSurfSub(gx + half, gy, gw - half, gh);
+                return;
+            }
+            if (gh + padT + padB > pageLimit && gh > 1)
+            {
+                int half = gh / 2;
+                emitSurfSub(gx, gy, gw, half);
+                emitSurfSub(gx, gy + half, gw, gh - half);
+                return;
             }
 
-            float dstX0 = (float)destRect.x + (float)(s.globalRect.x - sourceRect.x) * scaleX;
-            float dstY0 = (float)destRect.y + (float)(s.globalRect.y - sourceRect.y) * scaleY;
-            float dstW = (float)s.globalRect.w * scaleX;
-            float dstH = (float)s.globalRect.h * scaleY;
+            TexPoolGuard poolGuard;
+            const int uw = gw + padL + padR;
+            const int uh = gh + padT + padB;
+            TEXFBO &chunkTex = poolGuard.request(uw, uh);
+            uploadSurfChunk(gx - padL, gy - padT, uw, uh, chunkTex);
+
+            float dstX0 = (float)dstR.x + (float)(gx - srcR.x) * scaleX;
+            float dstY0 = (float)dstR.y + (float)(gy - srcR.y) * scaleY;
+            float dstW = (float)gw * scaleX;
+            float dstH = (float)gh * scaleY;
 
             blitOneTexSliceToDest(dstP, dstGrid, chunkTex,
-                                  FloatRect(0, 0, (float)s.globalRect.w, (float)s.globalRect.h),
+                                  FloatRect((float)padL, (float)padT, (float)gw, (float)gh),
                                   dstX0, dstY0, dstW, dstH, dstNorm,
                                   opacity, smooth, touchesTainted);
+        };
+
+        srcGrid.forEachSlice(srcR.x, srcR.y, srcR.w, srcR.h, [&](const BitmapPageSlice &s) {
+            emitSurfSub(s.globalRect.x, s.globalRect.y, s.globalRect.w, s.globalRect.h);
         });
         return;
     }
@@ -1620,14 +1672,21 @@ static void stretchBltPaged(
                                 std::max(source.width(), source.height()));
 
     /* Snapshot intersecting source pages when blitting a bitmap onto itself so
-     * writes to destination pages never corrupt unread source pixels. */
+     * writes to destination pages never corrupt unread source pixels. When
+     * smooth filtering is active, expand by 1 texel so neighbor halo reads
+     * also sample the pre-blit snapshot. */
     TexPoolGuard snapGuard;
     std::vector<int> snapIndex;
     const bool selfBlit = (&source == dstP->self);
     if (selfBlit)
     {
+        int snapX0 = smooth ? std::max(0, srcR.x - 1) : srcR.x;
+        int snapY0 = smooth ? std::max(0, srcR.y - 1) : srcR.y;
+        int snapX1 = smooth ? std::min(srcGrid.totalW, srcR.x + srcR.w + 1) : (srcR.x + srcR.w);
+        int snapY1 = smooth ? std::min(srcGrid.totalH, srcR.y + srcR.h + 1) : (srcR.y + srcR.h);
+
         snapIndex.assign(srcGrid.pageCount(), -1);
-        srcGrid.forEachSlice(sourceRect.x, sourceRect.y, sourceRect.w, sourceRect.h, [&](const BitmapPageSlice &s) {
+        srcGrid.forEachSlice(snapX0, snapY0, snapX1 - snapX0, snapY1 - snapY0, [&](const BitmapPageSlice &s) {
             if (snapIndex[s.pageIndex] >= 0)
                 return;
             TEXFBO &orig = source.isPaged() ? source.pageAt(s.pageIndex) : source.getGLTypes();
@@ -1641,21 +1700,80 @@ static void stretchBltPaged(
         });
     }
 
-    srcGrid.forEachSlice(sourceRect.x, sourceRect.y, sourceRect.w, sourceRect.h, [&](const BitmapPageSlice &s) {
-        TEXFBO &srcTex = selfBlit
-            ? snapGuard.owned[snapIndex[s.pageIndex]]
-            : (source.isPaged() ? source.pageAt(s.pageIndex) : source.getGLTypes());
+    auto getSrcPageTex = [&](int pageIndex) -> TEXFBO & {
+        if (selfBlit)
+            return snapGuard.owned[snapIndex[pageIndex]];
+        return source.isPaged() ? source.pageAt(pageIndex) : source.getGLTypes();
+    };
 
-        float dstX0 = (float)destRect.x + (float)(s.globalRect.x - sourceRect.x) * scaleX;
-        float dstY0 = (float)destRect.y + (float)(s.globalRect.y - sourceRect.y) * scaleY;
-        float dstW = (float)s.globalRect.w * scaleX;
-        float dstH = (float)s.globalRect.h * scaleY;
+    const int srcPageLimit = source.isPaged() ? srcGrid.pageMax : pageLimit;
 
-        blitOneTexSliceToDest(dstP, dstGrid, srcTex,
-                              FloatRect((float)s.localRect.x, (float)s.localRect.y,
-                                        (float)s.localRect.w, (float)s.localRect.h),
-                              dstX0, dstY0, dstW, dstH, dstNorm,
-                              opacity, smooth, touchesTainted);
+    srcGrid.forEachSlice(srcR.x, srcR.y, srcR.w, srcR.h, [&](const BitmapPageSlice &s) {
+        std::function<void(int, int, int, int)> emitGpuSub = [&](int gx, int gy, int gw, int gh) {
+            const int padL = (smooth && source.isPaged() && s.pageBounds.x > 0 && gx == s.pageBounds.x) ? 1 : 0;
+            const int padR = (smooth && source.isPaged() && s.pageBounds.x + s.pageBounds.w < srcGrid.totalW &&
+                              gx + gw == s.pageBounds.x + s.pageBounds.w) ? 1 : 0;
+            const int padT = (smooth && source.isPaged() && s.pageBounds.y > 0 && gy == s.pageBounds.y) ? 1 : 0;
+            const int padB = (smooth && source.isPaged() && s.pageBounds.y + s.pageBounds.h < srcGrid.totalH &&
+                              gy + gh == s.pageBounds.y + s.pageBounds.h) ? 1 : 0;
+
+            float dstX0 = (float)dstR.x + (float)(gx - srcR.x) * scaleX;
+            float dstY0 = (float)dstR.y + (float)(gy - srcR.y) * scaleY;
+            float dstW = (float)gw * scaleX;
+            float dstH = (float)gh * scaleY;
+
+            if (!(padL || padR || padT || padB))
+            {
+                TEXFBO &srcTex = getSrcPageTex(s.pageIndex);
+                blitOneTexSliceToDest(dstP, dstGrid, srcTex,
+                                      FloatRect((float)(gx - s.pageBounds.x),
+                                                (float)(gy - s.pageBounds.y),
+                                                (float)gw, (float)gh),
+                                      dstX0, dstY0, dstW, dstH, dstNorm,
+                                      opacity, smooth, touchesTainted);
+                return;
+            }
+
+            if (gw + padL + padR > srcPageLimit && gw > 1)
+            {
+                int half = gw / 2;
+                emitGpuSub(gx, gy, half, gh);
+                emitGpuSub(gx + half, gy, gw - half, gh);
+                return;
+            }
+            if (gh + padT + padB > srcPageLimit && gh > 1)
+            {
+                int half = gh / 2;
+                emitGpuSub(gx, gy, gw, half);
+                emitGpuSub(gx, gy + half, gw, gh - half);
+                return;
+            }
+
+            TexPoolGuard haloGuard;
+            const int hx0 = gx - padL;
+            const int hy0 = gy - padT;
+            const int hw = gw + padL + padR;
+            const int hh = gh + padT + padB;
+            TEXFBO &halo = haloGuard.request(hw, hh);
+
+            srcGrid.forEachSlice(hx0, hy0, hw, hh, [&](const BitmapPageSlice &piece) {
+                TEXFBO &pieceTex = getSrcPageTex(piece.pageIndex);
+                IntRect srcSub(piece.localRect.x, piece.localRect.y, piece.localRect.w, piece.localRect.h);
+                IntRect dstSub(piece.globalRect.x - hx0, piece.globalRect.y - hy0,
+                               piece.globalRect.w, piece.globalRect.h);
+                GLMeta::blitBegin(halo, false, SameScale);
+                GLMeta::blitSource(pieceTex, SameScale);
+                GLMeta::blitRectangle(srcSub, dstSub, false);
+                GLMeta::blitEnd();
+            });
+
+            blitOneTexSliceToDest(dstP, dstGrid, halo,
+                                  FloatRect((float)padL, (float)padT, (float)gw, (float)gh),
+                                  dstX0, dstY0, dstW, dstH, dstNorm,
+                                  opacity, smooth, touchesTainted);
+        };
+
+        emitGpuSub(s.globalRect.x, s.globalRect.y, s.globalRect.w, s.globalRect.h);
     });
 }
 

@@ -305,14 +305,19 @@ void Plane::draw()
 
 	glState.blendMode.pushSet(p->blendType);
 
-	if (p->bitmap->isPaged())
+	Bitmap *drawBm = p->bitmap->hasHires() ? p->bitmap->getHires() : p->bitmap;
+	if (drawBm->isPaged())
 	{
-		if (p->zoomX > 0 && p->zoomY > 0)
+		if (p->zoomX != 0 && p->zoomY != 0)
 		{
-			const int bmW = p->bitmap->width();
-			const int bmH = p->bitmap->height();
-			const float sw = bmW * p->zoomX;
-			const float sh = bmH * p->zoomY;
+			const int bmW = drawBm->width();
+			const int bmH = drawBm->height();
+			const bool flipX = p->zoomX < 0;
+			const bool flipY = p->zoomY < 0;
+			const float sw = p->bitmap->width() * fabsf(p->zoomX);
+			const float sh = p->bitmap->height() * fabsf(p->zoomY);
+			const float effZoomX = (bmW > 0) ? (sw / (float)bmW) : 0.0f;
+			const float effZoomY = (bmH > 0) ? (sh / (float)bmH) : 0.0f;
 			const float wox = fwrap((float)(p->sceneGeo.orig.x + p->ox), sw);
 			const float woy = fwrap((float)(p->sceneGeo.orig.y + p->oy), sh);
 			const int vpw = p->sceneGeo.rect.w;
@@ -320,7 +325,7 @@ void Plane::draw()
 			const float vx0 = (float)p->sceneGeo.rect.x;
 			const float vy0 = (float)p->sceneGeo.rect.y;
 
-			if (vpw > 0 && vph > 0 && sw > 0 && sh > 0)
+			if (vpw > 0 && vph > 0 && sw > 0 && sh > 0 && effZoomX > 0 && effZoomY > 0)
 			{
 				const int tilesX = (int)ceilf((vpw - sw + wox) / sw) + 1;
 				const int tilesY = (int)ceilf((vph - sh + woy) / sh) + 1;
@@ -330,7 +335,7 @@ void Plane::draw()
 				glState.scissorBox.setIntersect(p->sceneGeo.rect);
 
 				Quad &q = shState->gpQuad();
-				const BitmapPageGrid &grid = p->bitmap->pageGrid();
+				const BitmapPageGrid &grid = drawBm->pageGrid();
 
 				for (int ty = 0; ty < tilesY; ++ty)
 				{
@@ -340,8 +345,12 @@ void Plane::draw()
 					if (visY1 <= visY0)
 						continue;
 
-					int srcY0 = clamp((int)floorf((visY0 - tileY) / p->zoomY), 0, bmH);
-					int srcY1 = clamp((int)ceilf((visY1 - tileY) / p->zoomY), 0, bmH);
+					int srcY0 = flipY
+						? clamp((int)floorf((float)bmH - (visY1 - tileY) / effZoomY), 0, bmH)
+						: clamp((int)floorf((visY0 - tileY) / effZoomY), 0, bmH);
+					int srcY1 = flipY
+						? clamp((int)ceilf((float)bmH - (visY0 - tileY) / effZoomY), 0, bmH)
+						: clamp((int)ceilf((visY1 - tileY) / effZoomY), 0, bmH);
 					if (srcY1 <= srcY0)
 						continue;
 
@@ -353,21 +362,34 @@ void Plane::draw()
 						if (visX1 <= visX0)
 							continue;
 
-						int srcX0 = clamp((int)floorf((visX0 - tileX) / p->zoomX), 0, bmW);
-						int srcX1 = clamp((int)ceilf((visX1 - tileX) / p->zoomX), 0, bmW);
+						int srcX0 = flipX
+							? clamp((int)floorf((float)bmW - (visX1 - tileX) / effZoomX), 0, bmW)
+							: clamp((int)floorf((visX0 - tileX) / effZoomX), 0, bmW);
+						int srcX1 = flipX
+							? clamp((int)ceilf((float)bmW - (visX0 - tileX) / effZoomX), 0, bmW)
+							: clamp((int)ceilf((visX1 - tileX) / effZoomX), 0, bmW);
 						if (srcX1 <= srcX0)
 							continue;
 
 						grid.forEachSlice(srcX0, srcY0, srcX1 - srcX0, srcY1 - srcY0, [&](const BitmapPageSlice &s) {
-							p->bitmap->bindPageTex(s.pageIndex, *base);
+							drawBm->bindPageTex(s.pageIndex, *base);
 							FloatRect texRect((float)s.localRect.x,
 							                  (float)s.localRect.y,
 							                  (float)s.localRect.w,
 							                  (float)s.localRect.h);
-							FloatRect posRect(vx0 + tileX + s.globalRect.x * p->zoomX,
-							                  vy0 + tileY + s.globalRect.y * p->zoomY,
-							                  s.globalRect.w * p->zoomX,
-							                  s.globalRect.h * p->zoomY);
+							if (flipX)
+								texRect = texRect.hFlipped();
+							if (flipY)
+								texRect = FloatRect(texRect.x, texRect.y + texRect.h, texRect.w, -texRect.h);
+							float posX = flipX
+								? (vx0 + tileX + (float)(bmW - (s.globalRect.x + s.globalRect.w)) * effZoomX)
+								: (vx0 + tileX + (float)s.globalRect.x * effZoomX);
+							float posY = flipY
+								? (vy0 + tileY + (float)(bmH - (s.globalRect.y + s.globalRect.h)) * effZoomY)
+								: (vy0 + tileY + (float)s.globalRect.y * effZoomY);
+							FloatRect posRect(posX, posY,
+							                  (float)s.globalRect.w * effZoomX,
+							                  (float)s.globalRect.h * effZoomY);
 							q.setTexPosRect(texRect, posRect);
 							q.draw();
 						});

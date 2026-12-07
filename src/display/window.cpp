@@ -34,6 +34,7 @@
 #include "texpool.h"
 #include "glstate.h"
 
+#include <cmath>
 #include "sigslot/signal.hpp"
 
 template<typename T>
@@ -646,22 +647,34 @@ struct WindowPrivate
 
 			shader.setTranslation(efPos + (Vec2i(16) - contentsOffset));
 
-			if (contents->isPaged())
+			Bitmap *drawContents = contents->hasHires() ? contents->getHires() : contents;
+			if (drawContents->isPaged())
 			{
-				Quad &q = shState->gpQuad();
-				q.setColor(Vec4(1, 1, 1, contentsOpacity.norm));
-				contents->pageGrid().forEachSlice(
-					contentsOffset.x, contentsOffset.y,
-					size.x - 32, size.y - 32,
-					[&](const BitmapPageSlice &s) {
-						contents->bindPageTex(s.pageIndex, shader);
-						q.setTexPosRect(
-							FloatRect((float)s.localRect.x, (float)s.localRect.y,
-							          (float)s.localRect.w, (float)s.localRect.h),
-							FloatRect((float)s.globalRect.x, (float)s.globalRect.y,
-							          (float)s.globalRect.w, (float)s.globalRect.h));
-						q.draw();
-					});
+				const float sx = (contents->width() > 0) ? (float)drawContents->width() / (float)contents->width() : 1.0f;
+				const float sy = (contents->height() > 0) ? (float)drawContents->height() / (float)contents->height() : 1.0f;
+				int visW = size.x - 32;
+				int visH = size.y - 32;
+				if (visW > 0 && visH > 0)
+				{
+					int hx0 = clamp((int)floorf(contentsOffset.x * sx), 0, drawContents->width());
+					int hy0 = clamp((int)floorf(contentsOffset.y * sy), 0, drawContents->height());
+					int hx1 = clamp((int)ceilf((contentsOffset.x + visW) * sx), 0, drawContents->width());
+					int hy1 = clamp((int)ceilf((contentsOffset.y + visH) * sy), 0, drawContents->height());
+
+					Quad &q = shState->gpQuad();
+					q.setColor(Vec4(1, 1, 1, contentsOpacity.norm));
+					drawContents->pageGrid().forEachSlice(
+						hx0, hy0, hx1 - hx0, hy1 - hy0,
+						[&](const BitmapPageSlice &s) {
+							drawContents->bindPageTex(s.pageIndex, shader);
+							q.setTexPosRect(
+								FloatRect((float)s.localRect.x, (float)s.localRect.y,
+								          (float)s.localRect.w, (float)s.localRect.h),
+								FloatRect((float)s.globalRect.x / sx, (float)s.globalRect.y / sy,
+								          (float)s.globalRect.w / sx, (float)s.globalRect.h / sy));
+							q.draw();
+						});
+				}
 			}
 			else
 			{

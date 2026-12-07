@@ -332,6 +332,15 @@ check_paged('stretch_blt blends, flips, and self-blits across the page seam') do
     end
     EngineTest.assert_pixel(dst, [PAGE_LIMIT - 4, 24], BLUE_PIXEL, 'flipped left of seam')
     EngineTest.assert_pixel(dst, [PAGE_LIMIT + 4, 24], GREEN_PIXEL, 'flipped right of seam')
+
+    # Horizontal flip via negative source width across a paged source seam.
+    dst.fill_rect(PAGE_LIMIT - 16, 0, 16, 16, GREEN)
+    dst.fill_rect(PAGE_LIMIT, 0, 16, 16, BLUE)
+    EngineTest.bitmap(32, 16) do |flipped|
+      flipped.stretch_blt(flipped.rect, dst, Rect.new(PAGE_LIMIT + 16, 0, -32, 16))
+      EngineTest.assert_pixel(flipped, [4, 8], BLUE_PIXEL, 'neg-src-w flipped left')
+      EngineTest.assert_pixel(flipped, [24, 8], GREEN_PIXEL, 'neg-src-w flipped right')
+    end
   end
 end
 
@@ -394,6 +403,103 @@ check_paged('Plane scrolls across a page seam') do
       EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
         EngineTest.assert_pixel(snap, [16, 16], RED_PIXEL, 'plane left of seam')
         EngineTest.assert_pixel(snap, [48, 16], BLUE_PIXEL, 'plane right of seam')
+      end
+
+      # Negative zoom flips the paged plane horizontally across the seam.
+      plane.zoom_x = -1.0
+      plane.ox = 32
+      Graphics.update
+      EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+        EngineTest.assert_pixel(snap, [16, 16], BLUE_PIXEL, 'neg-zoom plane page 1')
+        EngineTest.assert_pixel(snap, [48, 16], RED_PIXEL, 'neg-zoom plane page 0')
+      end
+    end
+  end
+end
+
+check_paged('Sprite maps full-bitmap pattern coords and paged pattern pages') do
+  EngineTest.bitmap(PAGE_LIMIT + 64, 32, WHITE) do |sheet|
+    EngineTest.bitmap(64, 32) do |pat|
+      pat.fill_rect(0, 0, 32, 32, RED)
+      pat.fill_rect(32, 0, 32, 32, BLUE)
+      EngineTest.owning(Sprite.new) do |sprite|
+        sprite.bitmap = sheet
+        sprite.pattern = pat
+        sprite.pattern_tile = false
+        sprite.pattern_opacity = 255
+        sprite.src_rect.set(PAGE_LIMIT + 16, 0, 32, 32)
+        sprite.x = 16
+        sprite.y = 16
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [32, 32], BLUE_PIXEL, 'non-tiled pattern on page 1')
+        end
+      end
+    end
+  end
+
+  EngineTest.bitmap(64, 32, WHITE) do |base|
+    EngineTest.bitmap(PAGE_LIMIT * 2, 32, RED) do |paged_pat|
+      paged_pat.fill_rect(PAGE_LIMIT, 0, PAGE_LIMIT, 32, GREEN)
+      EngineTest.owning(Sprite.new) do |sprite|
+        sprite.bitmap = base
+        sprite.pattern = paged_pat
+        sprite.pattern_tile = false
+        sprite.pattern_opacity = 255
+        sprite.x = 16
+        sprite.y = 16
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [24, 32], RED_PIXEL, 'paged pattern page 0')
+          EngineTest.assert_pixel(snap, [64, 32], GREEN_PIXEL, 'paged pattern page 1')
+        end
+      end
+    end
+  end
+end
+
+check_paged('Sprite, Plane, and Window render a paged hires backing on a lores bitmap') do
+  lores_w = (PAGE_LIMIT / 2) + 32
+  hires_w = lores_w * 2
+  EngineTest.bitmap(lores_w, 32, RED) do |lores|
+    EngineTest.bitmap(hires_w, 64, RED) do |hires|
+      hires.fill_rect(PAGE_LIMIT, 0, hires_w - PAGE_LIMIT, 64, BLUE)
+      lores.hires = hires
+
+      EngineTest.owning(Sprite.new) do |sprite|
+        sprite.bitmap = lores
+        sprite.src_rect.set((PAGE_LIMIT / 2) - 16, 0, 32, 32)
+        sprite.x = 16
+        sprite.y = 16
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [20, 32], RED_PIXEL, 'hires paged sprite left')
+          EngineTest.assert_pixel(snap, [40, 32], BLUE_PIXEL, 'hires paged sprite right')
+        end
+      end
+
+      EngineTest.owning(Plane.new) do |plane|
+        plane.bitmap = lores
+        plane.ox = (PAGE_LIMIT / 2) - 16
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [8, 16], RED_PIXEL, 'hires paged plane left')
+          EngineTest.assert_pixel(snap, [24, 16], BLUE_PIXEL, 'hires paged plane right')
+        end
+      end
+
+      EngineTest.owning(Window.new) do |window|
+        window.x = 0
+        window.y = 0
+        window.width = 96
+        window.height = 64
+        window.contents = lores
+        window.ox = (PAGE_LIMIT / 2) - 16
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [16 + 8, 16 + 16], RED_PIXEL, 'hires paged window left')
+          EngineTest.assert_pixel(snap, [16 + 24, 16 + 16], BLUE_PIXEL, 'hires paged window right')
+        end
       end
     end
   end

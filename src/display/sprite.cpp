@@ -35,6 +35,7 @@
 #include "shader.h"
 #include "glstate.h"
 #include "quadarray.h"
+#include "texpool.h"
 
 #include <math.h>
 #ifndef M_PI
@@ -304,22 +305,30 @@ struct SpritePrivate
         rect.h = clamp<int>(rect.h, 0, bmSize.y-rect.y);
         
         pagedSinglePage = -1;
-        if (!nullOrDisposed(bitmap) && bitmap->isPaged())
+        Bitmap *drawBm = (!nullOrDisposed(bitmap) && bitmap->hasHires()) ? bitmap->getHires() : bitmap;
+        if (!nullOrDisposed(drawBm) && drawBm->isPaged())
         {
+            const float sx = (bmSize.x > 0) ? (float)drawBm->width() / (float)bmSize.x : 1.0f;
+            const float sy = (bmSize.y > 0) ? (float)drawBm->height() / (float)bmSize.y : 1.0f;
+            FloatRect effRect(rect.x * sx, rect.y * sy, rect.w * sx, rect.h * sy);
+            int ex0 = clamp((int)floorf(effRect.x), 0, drawBm->width());
+            int ey0 = clamp((int)floorf(effRect.y), 0, drawBm->height());
+            int ex1 = clamp((int)ceilf(effRect.x + effRect.w), 0, drawBm->width());
+            int ey1 = clamp((int)ceilf(effRect.y + effRect.h), 0, drawBm->height());
             BitmapPageSlice single;
-            if (bitmap->pageGrid().singlePage((int)rect.x, (int)rect.y, (int)rect.w, (int)rect.h, single))
+            if (drawBm->pageGrid().singlePage(ex0, ey0, ex1 - ex0, ey1 - ey0, single))
             {
                 pagedSinglePage = single.pageIndex;
                 pagedSingleBounds = single.pageBounds;
-                FloatRect localTex((float)single.localRect.x,
-                                   (float)single.localRect.y,
-                                   (float)single.localRect.w,
-                                   (float)single.localRect.h);
+                FloatRect localTex(effRect.x - (float)single.pageBounds.x,
+                                   effRect.y - (float)single.pageBounds.y,
+                                   effRect.w,
+                                   effRect.h);
                 quad.setTexRect(mirrored ? localTex.hFlipped() : localTex);
             }
             else
             {
-                quad.setTexRect(mirrored ? rect.hFlipped() : rect);
+                quad.setTexRect(mirrored ? effRect.hFlipped() : effRect);
             }
         }
         else if (bmSizeHires.x && bmSizeHires.y && bmSize.x && bmSize.y)
@@ -834,6 +843,170 @@ void Sprite::update()
     }
 }
 
+static float fwrapSpritePattern(float value, float range)
+{
+    float res = fmodf(value, range);
+    return res < 0.0f ? res + range : res;
+}
+
+struct SpriteTexPoolSlot
+{
+    TEXFBO tex;
+    bool active = false;
+
+    void release()
+    {
+        if (active)
+        {
+            shState->texPool().release(tex);
+            active = false;
+        }
+    }
+
+    TEXFBO &request(int w, int h)
+    {
+        release();
+        tex = shState->texPool().request(w, h);
+        active = true;
+        return tex;
+    }
+
+    ~SpriteTexPoolSlot()
+    {
+        release();
+    }
+};
+
+/* Materialize the visible pattern region for full-bitmap coordinates
+ * [regGX, regGX + texW) x [regGY, regGY + texH) from a paged pattern bitmap
+ * into a single TEXFBO so SpriteShader samples all pattern pages accurately. */
+static void renderPagedPatternRegion(
+    Bitmap *patBm,
+    TEXFBO &dstTex,
+    float regGX, float regGY, int texW, int texH,
+    float fullW, float fullH,
+    bool patternTile, const Vec2 &patternZoom, const Vec2 &patternScroll)
+{
+    FBO::ID prevFBO = FBO::boundFramebufferID;
+    FBO::bind(dstTex.fbo);
+    glState.viewport.pushSet(IntRect(0, 0, texW, texH));
+    glState.scissorTest.pushSet(false);
+    glState.blend.pushSet(false);
+    glState.clearColor.pushSet(Vec4(0, 0, 0, 0));
+    FBO::clear();
+    glState.clearColor.pop();
+
+    const int patW = patBm->width();
+    const int patH = patBm->height();
+    if (texW > 0 && texH > 0 && patW > 0 && patH > 0 &&
+        fullW > 0.0f && fullH > 0.0f &&
+        patternZoom.x != 0.0f && patternZoom.y != 0.0f)
+    {
+        const float stepX = patternTile
+            ? (1.0f / patternZoom.x)
+            : ((float)patW / (fullW * patternZoom.x));
+        const float stepY = patternTile
+            ? (1.0f / patternZoom.y)
+            : ((float)patH / (fullH * patternZoom.y));
+        const float effZoomX = 1.0f / stepX;
+        const float effZoomY = 1.0f / stepY;
+        const bool flipX = effZoomX < 0.0f;
+        const bool flipY = effZoomY < 0.0f;
+        const float absZX = fabsf(effZoomX);
+        const float absZY = fabsf(effZoomY);
+        const float sw = (float)patW * absZX;
+        const float sh = (float)patH * absZY;
+
+        if (sw > 0.0f && sh > 0.0f)
+        {
+            const float scrollPxX = patternTile
+                ? (patternScroll.x * fullW / (float)patW)
+                : patternScroll.x;
+            const float scrollPxY = patternTile
+                ? (patternScroll.y * fullH / (float)patH)
+                : patternScroll.y;
+            const float basePatX = regGX * stepX - scrollPxX;
+            const float basePatY = regGY * stepY - scrollPxY;
+            const float wox = fwrapSpritePattern(basePatX * effZoomX, sw);
+            const float woy = fwrapSpritePattern(basePatY * effZoomY, sh);
+            const int tilesX = (int)ceilf(((float)texW - sw + wox) / sw) + 1;
+            const int tilesY = (int)ceilf(((float)texH - sh + woy) / sh) + 1;
+
+            SimpleShader &simple = shState->shaders().simple;
+            simple.bind();
+            simple.applyViewportProj();
+            simple.setTranslation(Vec2i());
+
+            Quad &q = shState->gpQuad();
+            const BitmapPageGrid &patGrid = patBm->pageGrid();
+
+            for (int ty = 0; ty < tilesY; ++ty)
+            {
+                float tileY = (float)ty * sh - woy;
+                float visY0 = std::max(0.0f, tileY);
+                float visY1 = std::min((float)texH, tileY + sh);
+                if (visY1 <= visY0)
+                    continue;
+
+                int srcY0 = flipY
+                    ? clamp((int)floorf((float)patH - (visY1 - tileY) / absZY), 0, patH)
+                    : clamp((int)floorf((visY0 - tileY) / absZY), 0, patH);
+                int srcY1 = flipY
+                    ? clamp((int)ceilf((float)patH - (visY0 - tileY) / absZY), 0, patH)
+                    : clamp((int)ceilf((visY1 - tileY) / absZY), 0, patH);
+                if (srcY1 <= srcY0)
+                    continue;
+
+                for (int tx = 0; tx < tilesX; ++tx)
+                {
+                    float tileX = (float)tx * sw - wox;
+                    float visX0 = std::max(0.0f, tileX);
+                    float visX1 = std::min((float)texW, tileX + sw);
+                    if (visX1 <= visX0)
+                        continue;
+
+                    int srcX0 = flipX
+                        ? clamp((int)floorf((float)patW - (visX1 - tileX) / absZX), 0, patW)
+                        : clamp((int)floorf((visX0 - tileX) / absZX), 0, patW);
+                    int srcX1 = flipX
+                        ? clamp((int)ceilf((float)patW - (visX0 - tileX) / absZX), 0, patW)
+                        : clamp((int)ceilf((visX1 - tileX) / absZX), 0, patW);
+                    if (srcX1 <= srcX0)
+                        continue;
+
+                    patGrid.forEachSlice(srcX0, srcY0, srcX1 - srcX0, srcY1 - srcY0, [&](const BitmapPageSlice &ps) {
+                        patBm->bindPageTex(ps.pageIndex, simple);
+                        FloatRect texRect((float)ps.localRect.x,
+                                          (float)ps.localRect.y,
+                                          (float)ps.localRect.w,
+                                          (float)ps.localRect.h);
+                        if (flipX)
+                            texRect = texRect.hFlipped();
+                        if (flipY)
+                            texRect = FloatRect(texRect.x, texRect.y + texRect.h, texRect.w, -texRect.h);
+                        float posX = flipX
+                            ? (tileX + (float)(patW - (ps.globalRect.x + ps.globalRect.w)) * absZX)
+                            : (tileX + (float)ps.globalRect.x * absZX);
+                        float posY = flipY
+                            ? (tileY + (float)(patH - (ps.globalRect.y + ps.globalRect.h)) * absZY)
+                            : (tileY + (float)ps.globalRect.y * absZY);
+                        FloatRect posRect(posX, posY,
+                                          (float)ps.globalRect.w * absZX,
+                                          (float)ps.globalRect.h * absZY);
+                        q.setTexPosRect(texRect, posRect);
+                        q.draw();
+                    });
+                }
+            }
+        }
+    }
+
+    glState.blend.pop();
+    glState.scissorTest.pop();
+    glState.viewport.pop();
+    FBO::bind(prevFBO);
+}
+
 /* SceneElement */
 void Sprite::draw()
 {
@@ -891,6 +1064,13 @@ void Sprite::draw()
         scalingMethod = shState->config().bitmapSmoothScaling;
     }
 
+    Bitmap *drawBm = p->bitmap->hasHires() ? p->bitmap->getHires() : p->bitmap;
+    Bitmap *patBm = (renderEffect && p->pattern && !p->pattern->isDisposed() && p->patternOpacity > 0)
+        ? (p->pattern->hasHires() ? p->pattern->getHires() : p->pattern)
+        : nullptr;
+    const bool usePagedPattern = (patBm != nullptr && patBm->isPaged());
+    SpriteTexPoolSlot patPoolSlot;
+
     if (renderEffect)
     {
         if (scalingMethod != NearestNeighbor)
@@ -909,22 +1089,30 @@ void Sprite::draw()
         shader.setOpacity(p->opacity.norm);
         shader.setBushDepth(p->bushY, p->bushUnder, p->bushSlope, p->bushIntercept);
         shader.setBushOpacity(p->bushOpacity.norm);
+        shader.setPageMapping(Vec2(0.0f, 0.0f),
+                              Vec2((float)drawBm->width(), (float)drawBm->height()));
         
-        if (p->pattern && p->patternOpacity > 0) {
-            if (p->pattern->hasHires()) {
+        if (patBm) {
+            if (p->pattern->hasHires() && !usePagedPattern) {
                 Debug() << "BUG: High-res Sprite pattern not implemented";
             }
 
-            const TEXFBO &patGL = p->pattern->isPaged()
-                ? p->pattern->pageAt(0)
-                : p->pattern->getGLTypes();
-            shader.setPattern(patGL.tex, Vec2(patGL.width, patGL.height));
             shader.setPatternBlendType(p->patternBlendType);
-            shader.setPatternTile(p->patternTile);
-            shader.setPatternZoom(p->patternZoom);
             shader.setPatternOpacity(p->patternOpacity.norm);
-            shader.setPatternScroll(p->patternScroll);
             shader.setShouldRenderPattern(true);
+
+            if (usePagedPattern) {
+                shader.setPatternTile(false);
+                shader.setPatternZoom(Vec2(1.0f, 1.0f));
+                shader.setPatternScroll(Vec2(0.0f, 0.0f));
+            }
+            else {
+                const TEXFBO &patGL = p->pattern->getGLTypes();
+                shader.setPattern(patGL.tex, Vec2(patGL.width, patGL.height));
+                shader.setPatternTile(p->patternTile);
+                shader.setPatternZoom(p->patternZoom);
+                shader.setPatternScroll(p->patternScroll);
+            }
         }
         else {
             shader.setShouldRenderPattern(false);
@@ -1012,24 +1200,68 @@ void Sprite::draw()
     
     glState.blendMode.pushSet(p->blendType);
 
-    if (p->bitmap->isPaged())
-    {
-        const BitmapPageGrid &grid = p->bitmap->pageGrid();
-        int srcX = (int)p->adjustedSrcRect.x;
-        int srcY = (int)p->adjustedSrcRect.y;
-        int srcW = (int)p->adjustedSrcRect.w;
-        int srcH = (int)p->adjustedSrcRect.h;
+    const float hiresScaleX = (p->bitmap->width() > 0)
+        ? (float)drawBm->width() / (float)p->bitmap->width()
+        : 1.0f;
+    const float hiresScaleY = (p->bitmap->height() > 0)
+        ? (float)drawBm->height() / (float)p->bitmap->height()
+        : 1.0f;
+    const float effSrcX = p->adjustedSrcRect.x * hiresScaleX;
+    const float effSrcY = p->adjustedSrcRect.y * hiresScaleY;
+    const float effSrcW = p->adjustedSrcRect.w * hiresScaleX;
+    const float effSrcH = p->adjustedSrcRect.h * hiresScaleY;
 
-        if (srcW > 0 && srcH > 0)
+    auto preparePagedPatternForRegion = [&](float regGX, float regGY, float regW, float regH,
+                                            const BitmapPageRect &pb) {
+        if (!usePagedPattern)
+            return;
+        /* Capture the active framebuffer BEFORE TexPool::request(), because a
+         * cache miss inside TexPool::request() calls TEXFBO::linkFBO() which
+         * overwrites FBO::boundFramebufferID with the newly allocated FBO. */
+        FBO::ID prevFBO = FBO::boundFramebufferID;
+        int texW = std::max(1, (int)ceilf(regW));
+        int texH = std::max(1, (int)ceilf(regH));
+        TEXFBO &patTex = patPoolSlot.request(texW, texH);
+        renderPagedPatternRegion(
+            patBm, patTex,
+            regGX, regGY, texW, texH,
+            (float)drawBm->width(), (float)drawBm->height(),
+            p->patternTile, p->patternZoom, p->patternScroll);
+        FBO::bind(prevFBO);
+
+        SpriteShader &sh = shState->shaders().sprite;
+        sh.bind();
+        sh.setPattern(patTex.tex, Vec2((float)texW, (float)texH));
+        sh.setPageMapping(Vec2((float)pb.x - regGX, (float)pb.y - regGY),
+                          Vec2((float)texW, (float)texH));
+    };
+
+    if (drawBm->isPaged())
+    {
+        const BitmapPageGrid &grid = drawBm->pageGrid();
+        const int sx0 = clamp((int)floorf(effSrcX), 0, drawBm->width());
+        const int sy0 = clamp((int)floorf(effSrcY), 0, drawBm->height());
+        const int sx1 = clamp((int)ceilf(effSrcX + effSrcW), 0, drawBm->width());
+        const int sy1 = clamp((int)ceilf(effSrcY + effSrcH), 0, drawBm->height());
+        const bool smooth = (scalingMethod == Bilinear);
+
+        if (effSrcW > 0.0f && effSrcH > 0.0f && sx1 > sx0 && sy1 > sy0)
         {
-            auto applyPageBush = [&](const BitmapPageRect &pb) {
-                if (renderEffect && p->bushDepth > 0)
+            auto applyPageState = [&](const BitmapPageRect &pb) {
+                if (!renderEffect)
+                    return;
+                SpriteShader &sh = shState->shaders().sprite;
+                if (!usePagedPattern)
+                {
+                    sh.setPageMapping(Vec2((float)pb.x, (float)pb.y),
+                                      Vec2((float)grid.totalW, (float)grid.totalH));
+                }
+                if (p->bushDepth > 0)
                 {
                     BushPageParams bp = transformBushForPage(
                         p->bushY, p->bushSlope, p->bushIntercept,
                         grid.totalW, grid.totalH, pb);
-                    shState->shaders().sprite.setBushDepth(
-                        p->bushY, p->bushUnder, bp.slope, bp.intercept);
+                    sh.setBushDepth(p->bushY, p->bushUnder, bp.slope, bp.intercept);
                 }
             };
 
@@ -1040,28 +1272,42 @@ void Sprite::draw()
                 shader.setTargetScale(Vec2((float)(shState->config().xbrzScalingFactor), (float)(shState->config().xbrzScalingFactor)));
             }
 #endif
-            TEX::setSmooth(scalingMethod == Bilinear);
 
             if (!p->wave.active && p->pagedSinglePage >= 0)
             {
-                p->bitmap->bindPageTex(p->pagedSinglePage, *base);
-                applyPageBush(p->pagedSingleBounds);
+                preparePagedPatternForRegion(effSrcX, effSrcY, effSrcW, effSrcH, p->pagedSingleBounds);
+                drawBm->bindPageTex(p->pagedSinglePage, *base);
+                applyPageState(p->pagedSingleBounds);
+                if (smooth)
+                    TEX::setSmooth(true);
                 p->quad.draw();
+                if (smooth)
+                    TEX::setSmooth(false);
             }
             else if (p->wave.active)
             {
                 Quad &q = shState->gpQuad();
                 const size_t waveCount = p->wave.qArray.count();
-                grid.forEachSlice(srcX, srcY, srcW, srcH, [&](const BitmapPageSlice &s) {
-                    p->bitmap->bindPageTex(s.pageIndex, *base);
-                    applyPageBush(s.pageBounds);
+                grid.forEachSlice(sx0, sy0, sx1 - sx0, sy1 - sy0, [&](const BitmapPageSlice &s) {
+                    float gx0 = std::max(effSrcX, (float)s.globalRect.x);
+                    float gx1 = std::min(effSrcX + effSrcW, (float)(s.globalRect.x + s.globalRect.w));
+                    float gy0 = std::max(effSrcY, (float)s.globalRect.y);
+                    float gy1 = std::min(effSrcY + effSrcH, (float)(s.globalRect.y + s.globalRect.h));
+                    if (gx1 <= gx0 || gy1 <= gy0)
+                        return;
+
+                    preparePagedPatternForRegion(gx0, gy0, gx1 - gx0, gy1 - gy0, s.pageBounds);
+                    drawBm->bindPageTex(s.pageIndex, *base);
+                    applyPageState(s.pageBounds);
+                    if (smooth)
+                        TEX::setSmooth(true);
 
                     float u0 = p->mirrored
-                        ? (float)((srcX + srcW) - (s.globalRect.x + s.globalRect.w)) / (float)srcW
-                        : (float)(s.globalRect.x - srcX) / (float)srcW;
+                        ? ((effSrcX + effSrcW) - gx1) / effSrcW
+                        : (gx0 - effSrcX) / effSrcW;
                     float u1 = p->mirrored
-                        ? (float)((srcX + srcW) - s.globalRect.x) / (float)srcW
-                        : (float)(s.globalRect.x + s.globalRect.w - srcX) / (float)srcW;
+                        ? ((effSrcX + effSrcW) - gx0) / effSrcW
+                        : (gx1 - effSrcX) / effSrcW;
 
                     for (size_t k = 0; k < waveCount; ++k)
                     {
@@ -1069,52 +1315,72 @@ void Sprite::draw()
                         const SVertex &v2 = p->wave.qArray.vertices[k * 4 + 2];
                         float wx0 = v0.pos.x;
                         float wx1 = v2.pos.x;
-                        float gy0 = std::max((float)s.globalRect.y, (float)srcY + v0.pos.y);
-                        float gy1 = std::min((float)(s.globalRect.y + s.globalRect.h), (float)srcY + v2.pos.y);
-                        if (gy1 <= gy0)
+                        float wy0 = std::max(gy0, effSrcY + v0.pos.y * hiresScaleY);
+                        float wy1 = std::min(gy1, effSrcY + v2.pos.y * hiresScaleY);
+                        if (wy1 <= wy0)
                             continue;
 
-                        FloatRect texRect((float)s.localRect.x,
-                                          gy0 - (float)s.pageBounds.y,
-                                          (float)s.localRect.w,
-                                          gy1 - gy0);
+                        FloatRect texRect(gx0 - (float)s.pageBounds.x,
+                                          wy0 - (float)s.pageBounds.y,
+                                          gx1 - gx0,
+                                          wy1 - wy0);
                         FloatRect posRect(wx0 + (wx1 - wx0) * u0,
-                                          gy0 - (float)srcY,
+                                          (wy0 - effSrcY) / hiresScaleY,
                                           (wx1 - wx0) * (u1 - u0),
-                                          gy1 - gy0);
+                                          (wy1 - wy0) / hiresScaleY);
                         q.setTexPosRect(p->mirrored ? texRect.hFlipped() : texRect, posRect);
                         q.draw();
                     }
+
+                    if (smooth)
+                        TEX::setSmooth(false);
                 });
             }
             else
             {
                 Quad &q = shState->gpQuad();
-                grid.forEachSlice(srcX, srcY, srcW, srcH, [&](const BitmapPageSlice &s) {
-                    p->bitmap->bindPageTex(s.pageIndex, *base);
-                    applyPageBush(s.pageBounds);
+                grid.forEachSlice(sx0, sy0, sx1 - sx0, sy1 - sy0, [&](const BitmapPageSlice &s) {
+                    float gx0 = std::max(effSrcX, (float)s.globalRect.x);
+                    float gx1 = std::min(effSrcX + effSrcW, (float)(s.globalRect.x + s.globalRect.w));
+                    float gy0 = std::max(effSrcY, (float)s.globalRect.y);
+                    float gy1 = std::min(effSrcY + effSrcH, (float)(s.globalRect.y + s.globalRect.h));
+                    if (gx1 <= gx0 || gy1 <= gy0)
+                        return;
+
+                    preparePagedPatternForRegion(gx0, gy0, gx1 - gx0, gy1 - gy0, s.pageBounds);
+                    drawBm->bindPageTex(s.pageIndex, *base);
+                    applyPageState(s.pageBounds);
+                    if (smooth)
+                        TEX::setSmooth(true);
 
                     float posX = p->mirrored
-                        ? (float)((srcX + srcW) - (s.globalRect.x + s.globalRect.w))
-                        : (float)(s.globalRect.x - srcX);
-                    float posY = (float)(s.globalRect.y - srcY);
-                    FloatRect texRect((float)s.localRect.x,
-                                      (float)s.localRect.y,
-                                      (float)s.localRect.w,
-                                      (float)s.localRect.h);
+                        ? ((effSrcX + effSrcW) - gx1) / hiresScaleX
+                        : (gx0 - effSrcX) / hiresScaleX;
+                    float posY = (gy0 - effSrcY) / hiresScaleY;
+                    FloatRect texRect(gx0 - (float)s.pageBounds.x,
+                                      gy0 - (float)s.pageBounds.y,
+                                      gx1 - gx0,
+                                      gy1 - gy0);
                     FloatRect posRect(posX, posY,
-                                      (float)s.globalRect.w,
-                                      (float)s.globalRect.h);
+                                      (gx1 - gx0) / hiresScaleX,
+                                      (gy1 - gy0) / hiresScaleY);
                     q.setTexPosRect(p->mirrored ? texRect.hFlipped() : texRect, posRect);
                     q.draw();
+
+                    if (smooth)
+                        TEX::setSmooth(false);
                 });
             }
-
-            TEX::setSmooth(false);
         }
 
         glState.blendMode.pop();
         return;
+    }
+
+    if (usePagedPattern && effSrcW > 0.0f && effSrcH > 0.0f)
+    {
+        BitmapPageRect fullBounds = { 0, 0, drawBm->width(), drawBm->height() };
+        preparePagedPatternForRegion(effSrcX, effSrcY, effSrcW, effSrcH, fullBounds);
     }
 
     p->bitmap->bindTex(*base, false);

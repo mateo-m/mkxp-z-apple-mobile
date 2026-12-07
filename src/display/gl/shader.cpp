@@ -495,6 +495,8 @@ SpriteShader::SpriteShader()
     GET_U(patternScroll);
     GET_U(patternZoom);
     GET_U(invert);
+    GET_U(pageOffset);
+    GET_U(fullTexSizeInv);
 }
 
 void SpriteShader::setSpriteMat(const float value[16])
@@ -569,6 +571,12 @@ void SpriteShader::setPatternZoom(const Vec2 &zoom)
 void SpriteShader::setInvert(bool value)
 {
     gl.Uniform1i(u_invert, value);
+}
+
+void SpriteShader::setPageMapping(const Vec2 &offset, const Vec2 &fullSize)
+{
+    setVec2Uniform(u_pageOffset, offset);
+    gl.Uniform2f(u_fullTexSizeInv, 1.f / fullSize.x, 1.f / fullSize.y);
 }
 
 
