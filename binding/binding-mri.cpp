@@ -1637,7 +1637,8 @@ static VALUE expandScriptFolderBody(VALUE args) {
 // A game loader can eval a file that is not Ruby after the file that
 // runs the game, for example a readme.txt or a Windows desktop.ini.
 // The game loop never returns, so Windows never runs that file, and
-// postloads placed before it would never run.
+// postloads placed before it would never run. The Essentials script
+// extractor writes the game loop as a .rb file.
 static long lastRubyFileSection(VALUE scriptArray, long loaderIndex, long lastIndex) {
     for (long index = lastIndex; index > loaderIndex; --index) {
         VALUE script = rb_ary_entry(scriptArray, index);

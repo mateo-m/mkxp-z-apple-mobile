@@ -409,6 +409,8 @@ def assert_unsorted_loader_gets_the_windows_order
   end
   assert_eq(MKXPScriptFolder::FileList::Dir.foreach('Data/Scripts') {}, nil, 'Dir.foreach returns nil after a block')
   assert_eq(MKXPScriptFolder::FileList::Dir.each_child('Data/Scripts') {}, nil, 'Dir.each_child returns nil after a block')
+  assert_eq(MKXPScriptFolder::FileList::Dir.foreach('Data/Scripts').each {}, nil, 'Dir.foreach without a block returns nil after each')
+  assert_eq(MKXPScriptFolder::FileList::Dir.each_child('Data/Scripts').each {}, nil, 'Dir.each_child without a block returns nil after each')
 end
 
 def assert_extractor_shape
@@ -456,4 +458,4 @@ Dir.mktmpdir do |dir|
   end
 end
 
-test_passed('script_folder', 63)
+test_passed('script_folder', 65)

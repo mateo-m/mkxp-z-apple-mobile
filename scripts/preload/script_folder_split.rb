@@ -205,7 +205,7 @@ module MKXPScriptFolder
       end
 
       def self.each_child(path, &block)
-        return children(path).each unless block
+        return enum_for(:each_child, path) unless block
 
         children(path).each(&block)
         nil
@@ -220,7 +220,7 @@ module MKXPScriptFolder
       end
 
       def self.foreach(path, &block)
-        return entries(path).each unless block
+        return enum_for(:foreach, path) unless block
 
         entries(path).each(&block)
         nil
