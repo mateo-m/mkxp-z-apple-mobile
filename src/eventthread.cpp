@@ -89,8 +89,10 @@ initALCFunctions(ALCdevice *alcDev)
 #define HAVE_ALC_DEVICE_PAUSE alc.DevicePause
 
 #if MKXPZ_MOBILE
-// The resume starts the AudioUnit of OpenAL Soft again. No context is
-// current before the first session and after the last one.
+// The resume starts the AudioUnit of OpenAL Soft again. If the start
+// fails, OpenAL Soft marks the device disconnected and refuses every
+// later resume, and only a reopen brings it back. No context is current
+// while no game runs.
 void mkxp_restartAudio(void)
 {
     ALCcontext *ctx = alcGetCurrentContext();
@@ -100,6 +102,15 @@ void mkxp_restartAudio(void)
     ALCdevice *dev = alcGetContextsDevice(ctx);
     alc.DevicePause(dev);
     alc.DeviceResume(dev);
+
+    ALCint connected = ALC_TRUE;
+    alcGetIntegerv(dev, ALC_CONNECTED, 1, &connected);
+    if (connected)
+        return;
+
+    auto reopen = (LPALCREOPENDEVICESOFT) alcGetProcAddress(dev, "alcReopenDeviceSOFT");
+    if (reopen)
+        reopen(dev, nullptr, nullptr);
 }
 #endif
 
