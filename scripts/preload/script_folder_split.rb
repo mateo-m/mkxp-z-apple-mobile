@@ -197,17 +197,22 @@ module MKXPScriptFolder
       end
     end
 
+    # NTFS lists a folder sorted, and APFS lists it in hash order. So a
+    # loader that does not sort its files gets the Windows order.
     module Dir
       def self.children(path)
-        ::Dir.children(path)
+        windows_order(::Dir.children(path))
       end
 
       def self.each_child(path, &block)
-        ::Dir.each_child(path, &block)
+        return enum_for(:each_child, path) unless block
+
+        children(path).each(&block)
+        nil
       end
 
       def self.entries(path)
-        ::Dir.entries(path)
+        windows_order(::Dir.entries(path))
       end
 
       def self.exist?(path)
@@ -215,7 +220,26 @@ module MKXPScriptFolder
       end
 
       def self.foreach(path, &block)
-        ::Dir.foreach(path, &block)
+        return enum_for(:foreach, path) unless block
+
+        entries(path).each(&block)
+        nil
+      end
+
+      def self.windows_order(names)
+        names.sort_by { |name| [windows_upcase(name), name] }
+      end
+
+      # NTFS maps each letter to one capital letter, so ß stays ß. The
+      # loop runs only for such a letter, because the loader counts each
+      # step of this code against LOADER_STEPS.
+      def self.windows_upcase(name)
+        return name unless name.valid_encoding?
+
+        upper = name.upcase
+        return upper if upper.length == name.length
+
+        name.each_char.map { |char| (one = char.upcase).length == 1 ? one : char }.join
       end
     end
 
