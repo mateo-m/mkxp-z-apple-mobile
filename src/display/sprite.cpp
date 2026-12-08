@@ -63,6 +63,10 @@ struct SpritePrivate
     Transform trans;
     int pagedSinglePage;
     BitmapPageRect pagedSingleBounds;
+    Bitmap *cachedDrawBm;
+    int cachedDrawW;
+    int cachedDrawH;
+    bool cachedDrawPaged;
     
     Rect *srcRect;
     FloatRect adjustedSrcRect;
@@ -120,6 +124,10 @@ struct SpritePrivate
     : bitmap(0),
     pagedSinglePage(-1),
     pagedSingleBounds{0, 0, 0, 0},
+    cachedDrawBm(0),
+    cachedDrawW(0),
+    cachedDrawH(0),
+    cachedDrawPaged(false),
     srcRect(&tmp.rect),
     mirrored(false),
     bushDepth(0),
@@ -167,6 +175,10 @@ struct SpritePrivate
     {
         bitmap = 0;
         pagedSinglePage = -1;
+        cachedDrawBm = 0;
+        cachedDrawW = 0;
+        cachedDrawH = 0;
+        cachedDrawPaged = false;
         bitmapDispCon.disconnect();
     }
 
@@ -307,6 +319,20 @@ struct SpritePrivate
         
         pagedSinglePage = -1;
         Bitmap *drawBm = (!nullOrDisposed(bitmap) && bitmap->hasHires()) ? bitmap->getHires() : bitmap;
+        if (!nullOrDisposed(drawBm))
+        {
+            cachedDrawBm = drawBm;
+            cachedDrawW = drawBm->width();
+            cachedDrawH = drawBm->height();
+            cachedDrawPaged = drawBm->isPaged();
+        }
+        else
+        {
+            cachedDrawBm = 0;
+            cachedDrawW = 0;
+            cachedDrawH = 0;
+            cachedDrawPaged = false;
+        }
         if (!nullOrDisposed(drawBm) && drawBm->isPaged())
         {
             const float sx = (bmSize.x > 0) ? (float)drawBm->width() / (float)bmSize.x : 1.0f;
@@ -544,8 +570,22 @@ struct SpritePrivate
         wave.qArray.commit();
     }
     
+    void syncDrawBacking()
+    {
+        if (nullOrDisposed(bitmap))
+            return;
+        Bitmap *drawBm = bitmap->hasHires() ? bitmap->getHires() : bitmap;
+        const int dw = !nullOrDisposed(drawBm) ? drawBm->width() : 0;
+        const int dh = !nullOrDisposed(drawBm) ? drawBm->height() : 0;
+        const bool dp = !nullOrDisposed(drawBm) && drawBm->isPaged();
+        if (drawBm != cachedDrawBm || dw != cachedDrawW || dh != cachedDrawH || dp != cachedDrawPaged)
+            onSrcRectChange();
+    }
+
     void prepare()
     {
+        syncDrawBacking();
+
         if (wave.dirty)
         {
             updateWave();
@@ -618,6 +658,10 @@ void Sprite::setBitmap(Bitmap *bitmap)
     {
         p->bitmap = 0;
         p->pagedSinglePage = -1;
+        p->cachedDrawBm = 0;
+        p->cachedDrawW = 0;
+        p->cachedDrawH = 0;
+        p->cachedDrawPaged = false;
         return;
     }
     
@@ -1095,6 +1139,10 @@ void Sprite::draw()
     {
         scalingMethod = shState->config().bitmapSmoothScaling;
     }
+
+    p->syncDrawBacking();
+    if (p->bushDirty)
+        p->recomputeBushDepth();
 
     Bitmap *drawBm = p->bitmap->hasHires() ? p->bitmap->getHires() : p->bitmap;
     Bitmap *patBm = (renderEffect && p->pattern && !p->pattern->isDisposed() && p->patternOpacity > 0)

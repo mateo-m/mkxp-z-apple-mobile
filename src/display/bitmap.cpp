@@ -4392,10 +4392,20 @@ void Bitmap::assumeRubyGC()
 void Bitmap::releaseResources()
 {
     p->dropHeldText();
+
+    loresDispCon.disconnect();
+    if (p->selfLores && !p->selfLores->isDisposed() && p->selfLores->p->selfHires == this)
+    {
+        p->selfLores->p->selfHires = nullptr;
+        p->selfLores->p->gl.selfHires = nullptr;
+    }
+    p->selfLores = nullptr;
+    p->gl.selfHires = nullptr;
     
     if (p->selfHires && !p->assumingRubyGC) {
         delete p->selfHires;
     }
+    p->selfHires = nullptr;
 
     if (p->surface) {
         SDL_FreeSurface(p->surface);

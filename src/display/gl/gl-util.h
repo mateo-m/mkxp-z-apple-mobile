@@ -264,6 +264,7 @@ struct TEXFBO
 	{
 		FBO::del(obj.fbo);
 		TEX::del(obj.tex);
+		obj.selfHires = nullptr;
 	}
 
 	static inline void clear(TEXFBO &obj)
@@ -271,6 +272,7 @@ struct TEXFBO
 		obj.tex = TEX::ID(0);
 		obj.fbo = FBO::ID(0);
 		obj.width = obj.height = 0;
+		obj.selfHires = nullptr;
 	}
 };
 

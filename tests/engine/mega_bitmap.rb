@@ -516,6 +516,47 @@ check_paged('Sprite, Plane, and Window render a paged hires backing on a lores b
   GC.start
 end
 
+check_paged('replacing Bitmap#hires refreshes Sprite pages and clears TexPool aliases') do
+  EngineTest.bitmap(64, 32, RED) do |lores|
+    EngineTest.bitmap((PAGE_LIMIT * 2) + 512, 32, RED) do |hires3|
+      hires3.fill_rect(PAGE_LIMIT * 2, 0, 512, 32, BLUE)
+      lores.hires = hires3
+      EngineTest.owning(Sprite.new) do |sprite|
+        sprite.bitmap = lores
+        sprite.src_rect.set(60, 0, 4, 32)
+        sprite.x = 16
+        sprite.y = 16
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [18, 24], BLUE_PIXEL, '3-page hires sprite page 2')
+        end
+
+        EngineTest.bitmap(PAGE_LIMIT + 64, 32, GREEN) do |hires2|
+          lores.hires = hires2
+          Graphics.update
+          EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+            EngineTest.assert_pixel(snap, [18, 24], GREEN_PIXEL, 'replaced 2-page hires sprite')
+          end
+        end
+      end
+    end
+  end
+
+  EngineTest.bitmap(48, 48, RED) do |lores|
+    EngineTest.bitmap(96, 96, BLUE) do |hires|
+      lores.hires = hires
+    end
+  end
+  GC.start
+
+  EngineTest.bitmap(48, 48, GREEN) do |reused|
+    EngineTest.bitmap(48, 48) do |dst|
+      dst.blt(0, 0, reused, reused.rect)
+      EngineTest.assert_pixel(dst, [24, 24], GREEN_PIXEL, 'reused TexPool bitmap clears selfHires')
+    end
+  end
+end
+
 check_paged('Window draws paged contents scrolled across a page seam') do
   EngineTest.bitmap(PAGE_LIMIT + 64, 64, RED) do |contents|
     contents.fill_rect(PAGE_LIMIT, 0, 64, 64, BLUE)
