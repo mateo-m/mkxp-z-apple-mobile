@@ -145,6 +145,10 @@ public:
 	const BitmapPageGrid &pageGrid() const;
 	TEXFBO &pageAt(int index) const;
 	void bindPageTex(int pageIndex, ShaderBase &shader) const;
+	void copyPagedRectToFBO(TEXFBO &dst, int srcX, int srcY, int srcW, int srcH) const;
+	void drawPagedQuad(ShaderBase &shader, const Vec2i &translation,
+	                   const FloatRect &srcRect, const FloatRect &dstRect,
+	                   const Vec4 &color, bool smooth) const;
     SDL_Surface *surface() const;
 	SDL_Surface *megaSurface() const;
 	void ensureNonMega() const;

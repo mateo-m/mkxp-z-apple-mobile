@@ -4011,6 +4011,182 @@ void Bitmap::bindPageTex(int pageIndex, ShaderBase &shader) const
     p->bindPageTex(pageIndex, shader);
 }
 
+void Bitmap::copyPagedRectToFBO(TEXFBO &dst, int srcX, int srcY, int srcW, int srcH) const
+{
+    guardDisposed();
+    if (!p->isPaged() || srcW <= 0 || srcH <= 0)
+        return;
+
+    FBO::bind(dst.fbo);
+    glState.viewport.pushSet(IntRect(0, 0, srcW, srcH));
+    glState.scissorTest.pushSet(false);
+    glState.blend.pushSet(false);
+
+    SimpleShader &sh = shState->shaders().simple;
+    sh.bind();
+    sh.applyViewportProj();
+    sh.setTranslation(Vec2i(0, 0));
+
+    Quad &q = shState->gpQuad();
+    p->pageGrid.forEachSlice(srcX, srcY, srcW, srcH, [&](const BitmapPageSlice &piece) {
+        bindPageTex(piece.pageIndex, sh);
+        FloatRect texRect((float)piece.localRect.x, (float)piece.localRect.y,
+                          (float)piece.localRect.w, (float)piece.localRect.h);
+        FloatRect posRect((float)(piece.globalRect.x - srcX),
+                          (float)(piece.globalRect.y - srcY),
+                          (float)piece.globalRect.w,
+                          (float)piece.globalRect.h);
+        q.setTexPosRect(texRect, posRect);
+        q.draw();
+    });
+
+    glState.blend.pop();
+    glState.scissorTest.pop();
+    glState.viewport.pop();
+}
+
+void Bitmap::drawPagedQuad(ShaderBase &shader, const Vec2i &translation,
+                           const FloatRect &srcRect, const FloatRect &dstRect,
+                           const Vec4 &color, bool smooth) const
+{
+    guardDisposed();
+    if (srcRect.w <= 0.0f || srcRect.h <= 0.0f || dstRect.w <= 0.0f || dstRect.h <= 0.0f)
+        return;
+
+    const Bitmap *drawBm = hasHires() ? getHires() : this;
+    if (!drawBm->isPaged())
+        return;
+
+    const float sx = (width() > 0)
+        ? (float)drawBm->width() / (float)width() : 1.0f;
+    const float sy = (height() > 0)
+        ? (float)drawBm->height() / (float)height() : 1.0f;
+
+    const float ex0 = srcRect.x * sx;
+    const float ey0 = srcRect.y * sy;
+    const float ew = srcRect.w * sx;
+    const float eh = srcRect.h * sy;
+    const int ix0 = clamp((int)floorf(ex0), 0, drawBm->width());
+    const int iy0 = clamp((int)floorf(ey0), 0, drawBm->height());
+    const int ix1 = clamp((int)ceilf(ex0 + ew), 0, drawBm->width());
+    const int iy1 = clamp((int)ceilf(ey0 + eh), 0, drawBm->height());
+    if (ix1 <= ix0 || iy1 <= iy0)
+        return;
+
+    const BitmapPageGrid &grid = drawBm->pageGrid();
+    const int haloRadius = smooth ? 1 : 0;
+    Quad &q = shState->gpQuad();
+
+    auto emitChunk = [&](float cx0, float cy0, float cx1, float cy1,
+                         float texOriginX, float texOriginY) {
+        const float u0 = (cx0 - ex0) / ew;
+        const float u1 = (cx1 - ex0) / ew;
+        const float v0 = (cy0 - ey0) / eh;
+        const float v1 = (cy1 - ey0) / eh;
+        q.setColor(color);
+        q.setTexPosRect(
+            FloatRect(cx0 - texOriginX, cy0 - texOriginY, cx1 - cx0, cy1 - cy0),
+            FloatRect(dstRect.x + u0 * dstRect.w, dstRect.y + v0 * dstRect.h,
+                      (u1 - u0) * dstRect.w, (v1 - v0) * dstRect.h));
+        q.draw();
+    };
+
+    grid.forEachSlice(ix0, iy0, ix1 - ix0, iy1 - iy0, [&](const BitmapPageSlice &s) {
+        const float gx0 = std::max(ex0, (float)s.globalRect.x);
+        const float gx1 = std::min(ex0 + ew, (float)(s.globalRect.x + s.globalRect.w));
+        const float gy0 = std::max(ey0, (float)s.globalRect.y);
+        const float gy1 = std::min(ey0 + eh, (float)(s.globalRect.y + s.globalRect.h));
+        if (gx1 <= gx0 || gy1 <= gy0)
+            return;
+
+        std::function<void(float, float, float, float)> emitSub =
+            [&](float cx0, float cy0, float cx1, float cy1) {
+            const int subIx0 = clamp((int)floorf(cx0), s.pageBounds.x, s.pageBounds.x + s.pageBounds.w);
+            const int subIy0 = clamp((int)floorf(cy0), s.pageBounds.y, s.pageBounds.y + s.pageBounds.h);
+            const int subIx1 = clamp((int)ceilf(cx1), s.pageBounds.x, s.pageBounds.x + s.pageBounds.w);
+            const int subIy1 = clamp((int)ceilf(cy1), s.pageBounds.y, s.pageBounds.y + s.pageBounds.h);
+            const int iw = subIx1 - subIx0;
+            const int ih = subIy1 - subIy0;
+            if (iw <= 0 || ih <= 0)
+                return;
+
+            const bool needsHalo = haloRadius > 0 &&
+                ((s.pageBounds.x > 0 && subIx0 - s.pageBounds.x < haloRadius) ||
+                 (s.pageBounds.x + s.pageBounds.w < grid.totalW &&
+                  s.pageBounds.x + s.pageBounds.w - subIx1 < haloRadius) ||
+                 (s.pageBounds.y > 0 && subIy0 - s.pageBounds.y < haloRadius) ||
+                 (s.pageBounds.y + s.pageBounds.h < grid.totalH &&
+                  s.pageBounds.y + s.pageBounds.h - subIy1 < haloRadius));
+
+            if (!needsHalo)
+            {
+                drawBm->bindPageTex(s.pageIndex, shader);
+                if (smooth)
+                    TEX::setSmooth(true);
+                emitChunk(cx0, cy0, cx1, cy1, (float)s.pageBounds.x, (float)s.pageBounds.y);
+                if (smooth)
+                    TEX::setSmooth(false);
+                return;
+            }
+
+            const int padL = std::min(haloRadius, subIx0);
+            const int padR = std::min(haloRadius, grid.totalW - subIx1);
+            const int padT = std::min(haloRadius, subIy0);
+            const int padB = std::min(haloRadius, grid.totalH - subIy1);
+
+            if (iw + padL + padR > grid.pageMax && iw > 1)
+            {
+                float mid = (float)(subIx0 + iw / 2);
+                emitSub(cx0, cy0, mid, cy1);
+                emitSub(mid, cy0, cx1, cy1);
+                return;
+            }
+            if (ih + padT + padB > grid.pageMax && ih > 1)
+            {
+                float mid = (float)(subIy0 + ih / 2);
+                emitSub(cx0, cy0, cx1, mid);
+                emitSub(cx0, mid, cx1, cy1);
+                return;
+            }
+
+            const int hx0 = subIx0 - padL;
+            const int hy0 = subIy0 - padT;
+            const int hw = iw + padL + padR;
+            const int hh = ih + padT + padB;
+
+            FBO::ID prevFBO = FBO::boundFramebufferID;
+            TEXFBO halo = shState->texPool().request(hw, hh);
+            try
+            {
+                drawBm->copyPagedRectToFBO(halo, hx0, hy0, hw, hh);
+                FBO::bind(prevFBO);
+
+                shader.bind();
+                shader.applyViewportProj();
+                shader.setTranslation(translation);
+                TEX::bind(halo.tex);
+                shader.setTexSize(Vec2i(hw, hh));
+                if (smooth)
+                    TEX::setSmooth(true);
+                emitChunk(cx0, cy0, cx1, cy1, (float)hx0, (float)hy0);
+                if (smooth)
+                    TEX::setSmooth(false);
+            }
+            catch (...)
+            {
+                FBO::bind(prevFBO);
+                shState->texPool().release(halo);
+                throw;
+            }
+            shState->texPool().release(halo);
+        };
+
+        emitSub(gx0, gy0, gx1, gy1);
+    });
+
+    q.setColor(Vec4(1, 1, 1, 1));
+}
+
 SDL_Surface *Bitmap::surface() const
 {
     if (hasHires()) {

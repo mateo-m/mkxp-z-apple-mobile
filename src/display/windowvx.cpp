@@ -425,6 +425,7 @@ struct WindowVXPrivate
 	}
 
 	static void drawWindowskinQuads(Bitmap *skin, ShaderBase &shader,
+	                                const Vec2i &translation,
 	                                ColorQuadArray &arr,
 	                                size_t firstQuad, size_t quadCount,
 	                                bool smooth)
@@ -444,67 +445,17 @@ struct WindowVXPrivate
 			return;
 		}
 
-		const float sx = (skin->width() > 0)
-			? (float)drawBm->width() / (float)skin->width() : 1.0f;
-		const float sy = (skin->height() > 0)
-			? (float)drawBm->height() / (float)skin->height() : 1.0f;
-
-		Quad &q = shState->gpQuad();
 		const size_t endQuad = std::min(firstQuad + quadCount, arr.count());
-
 		for (size_t qi = firstQuad; qi < endQuad; ++qi)
 		{
 			const Vertex *v = &arr.vertices[qi * 4];
-			const float tx0 = v[0].texPos.x;
-			const float ty0 = v[0].texPos.y;
-			const float tw = v[2].texPos.x - tx0;
-			const float th = v[2].texPos.y - ty0;
-			const float px0 = v[0].pos.x;
-			const float py0 = v[0].pos.y;
-			const float pw = v[2].pos.x - px0;
-			const float ph = v[2].pos.y - py0;
-			if (tw <= 0.0f || th <= 0.0f || pw <= 0.0f || ph <= 0.0f)
-				continue;
-
-			const float ex0 = tx0 * sx;
-			const float ey0 = ty0 * sy;
-			const float ew = tw * sx;
-			const float eh = th * sy;
-			const int ix0 = clamp((int)floorf(ex0), 0, drawBm->width());
-			const int iy0 = clamp((int)floorf(ey0), 0, drawBm->height());
-			const int ix1 = clamp((int)ceilf(ex0 + ew), 0, drawBm->width());
-			const int iy1 = clamp((int)ceilf(ey0 + eh), 0, drawBm->height());
-			if (ix1 <= ix0 || iy1 <= iy0)
-				continue;
-
-			q.setColor(v[0].color);
-			drawBm->pageGrid().forEachSlice(
-				ix0, iy0, ix1 - ix0, iy1 - iy0,
-				[&](const BitmapPageSlice &s) {
-					const float gx0 = std::max(ex0, (float)s.globalRect.x);
-					const float gx1 = std::min(ex0 + ew, (float)(s.globalRect.x + s.globalRect.w));
-					const float gy0 = std::max(ey0, (float)s.globalRect.y);
-					const float gy1 = std::min(ey0 + eh, (float)(s.globalRect.y + s.globalRect.h));
-					if (gx1 <= gx0 || gy1 <= gy0)
-						return;
-
-					const float lx0 = gx0 - (float)(s.globalRect.x - s.localRect.x);
-					const float ly0 = gy0 - (float)(s.globalRect.y - s.localRect.y);
-					const float u0 = (gx0 - ex0) / ew;
-					const float u1 = (gx1 - ex0) / ew;
-					const float v0 = (gy0 - ey0) / eh;
-					const float v1 = (gy1 - ey0) / eh;
-
-					drawBm->bindPageTex(s.pageIndex, shader);
-					if (smooth)
-						TEX::setSmooth(true);
-					q.setTexPosRect(
-						FloatRect(lx0, ly0, gx1 - gx0, gy1 - gy0),
-						FloatRect(px0 + u0 * pw, py0 + v0 * ph, (u1 - u0) * pw, (v1 - v0) * ph));
-					q.draw();
-					if (smooth)
-						TEX::setSmooth(false);
-				});
+			FloatRect srcRect(v[0].texPos.x, v[0].texPos.y,
+			                  v[2].texPos.x - v[0].texPos.x,
+			                  v[2].texPos.y - v[0].texPos.y);
+			FloatRect dstRect(v[0].pos.x, v[0].pos.y,
+			                  v[2].pos.x - v[0].pos.x,
+			                  v[2].pos.y - v[0].pos.y);
+			skin->drawPagedQuad(shader, translation, srcRect, dstRect, v[0].color, smooth);
 		}
 	}
 
@@ -550,13 +501,13 @@ struct WindowVXPrivate
 		shader->applyViewportProj();
 
 		/* Draw stretched layer */
-		drawWindowskinQuads(windowskin, *shader, base.vert, 0, 1, true);
+		drawWindowskinQuads(windowskin, *shader, Vec2i(), base.vert, 0, 1, true);
 
 		glState.blend.set(true);
 		glState.blendMode.pushSet(BlendKeepDestAlpha);
 
 		/* Draw tiled layer */
-		drawWindowskinQuads(windowskin, *shader, base.vert, 1, base.bgTileQuads, true);
+		drawWindowskinQuads(windowskin, *shader, Vec2i(), base.vert, 1, base.bgTileQuads, true);
 
 		glState.blendMode.set(BlendNormal);
 
@@ -569,7 +520,7 @@ struct WindowVXPrivate
 			shader->applyViewportProj();
 		}
 
-		drawWindowskinQuads(windowskin, *shader, base.vert, 1+base.bgTileQuads, base.borderQuads, true);
+		drawWindowskinQuads(windowskin, *shader, Vec2i(), base.vert, 1+base.bgTileQuads, base.borderQuads, true);
 
 		glState.blendMode.pop();
 		glState.blend.pop();
@@ -844,7 +795,7 @@ struct WindowVXPrivate
 			if (openness < 255)
 				return;
 
-			drawWindowskinQuads(windowskin, shader, ctrlVert, 0, ctrlQuads, true);
+			drawWindowskinQuads(windowskin, shader, trans, ctrlVert, 0, ctrlQuads, true);
 		}
 
 		if (openness < 255)
@@ -880,7 +831,7 @@ struct WindowVXPrivate
 
 				shader.setTranslation(contTrans);
 
-				drawWindowskinQuads(windowskin, shader, cursorVert, 0, cursorVert.count(), true);
+				drawWindowskinQuads(windowskin, shader, contTrans, cursorVert, 0, cursorVert.count(), true);
 			}
 
 			if (contentsValid)

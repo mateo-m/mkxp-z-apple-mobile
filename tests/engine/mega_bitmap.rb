@@ -632,26 +632,43 @@ check_paged('Tilemap draws directly from pages when tileset exceeds atlas capaci
 end
 
 check_paged('Window renders paged hires windowskin across pages') do
-  hires_w = (PAGE_LIMIT / 2) * 3
+  hires_w = PAGE_LIMIT * 3
   EngineTest.bitmap(192, 128) do |skin|
     skin.fill_rect(0, 0, 192, 128, BLUE)
     EngineTest.bitmap(hires_w, 128) do |hires|
       hires.fill_rect(0, 0, PAGE_LIMIT, 128, RED)
-      hires.fill_rect(PAGE_LIMIT, 0, PAGE_LIMIT / 2, 128, GREEN)
+      hires.fill_rect(PAGE_LIMIT, 0, PAGE_LIMIT, 128, GREEN)
+      hires.fill_rect(PAGE_LIMIT * 2, 0, PAGE_LIMIT, 128, BLUE)
       skin.hires = hires
 
       EngineTest.owning(Window.new) do |win|
         win.windowskin = skin
         win.x = 0
         win.y = 0
-        win.width = 128
+        win.width = 261
         win.height = 128
         win.opacity = 255
         win.back_opacity = 255
         Graphics.update
         EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
           EngineTest.assert_pixel(snap, [64, 64], RED_PIXEL, 'hires skin bg on page 0')
-          EngineTest.assert_pixel(snap, [4, 4], GREEN_PIXEL, 'hires skin border on page 1')
+          EngineTest.assert_pixel(snap, [196, 64], GREEN_PIXEL, 'hires skin bg on page 1')
+          EngineTest.assert_pixel(snap, [4, 4], BLUE_PIXEL, 'hires skin border on page 2')
+          seam_px = EngineTest.pixel(snap, [130, 64])
+          EngineTest.assert(
+            seam_px[0].between?(90, 165) && seam_px[1].between?(90, 165),
+            "hires skin bg blends across page seam: #{seam_px.inspect}"
+          )
+        end
+
+        win.opacity = 200
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          seam_px = EngineTest.pixel(snap, [130, 64])
+          EngineTest.assert(
+            seam_px[0].between?(70, 140) && seam_px[1].between?(70, 140),
+            "hires skin baseTex blends across page seam: #{seam_px.inspect}"
+          )
         end
       end
     end
