@@ -307,6 +307,16 @@ check_paged('blur carries colour across the page seam') do
   end
 end
 
+check_paged('radial_blur interpolates across the page seam') do
+  EngineTest.bitmap(PAGE_LIMIT + 64, 64, RED) do |bitmap|
+    bitmap.fill_rect(PAGE_LIMIT, 0, 64, 64, BLUE)
+    bitmap.radial_blur(2, 2)
+    seam = EngineTest.pixel(bitmap, [PAGE_LIMIT, 32])
+    EngineTest.assert(seam[0] > 15 && seam[2] > 150,
+                      "radial_blur clamped at page seam: #{seam.inspect}")
+  end
+end
+
 check_paged('stretch_blt blends, flips, and self-blits across the page seam') do
   EngineTest.bitmap(PAGE_LIMIT + 64, 32, RED) do |dst|
     EngineTest.bitmap(32, 16, Color.new(0, 0, 255, 128)) do |src|

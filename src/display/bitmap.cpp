@@ -1717,19 +1717,18 @@ static void stretchBltPaged(
 
     srcGrid.forEachSlice(srcR.x, srcR.y, srcR.w, srcR.h, [&](const BitmapPageSlice &s) {
         std::function<void(int, int, int, int)> emitGpuSub = [&](int gx, int gy, int gw, int gh) {
-            const int padL = (smooth && source.isPaged() && s.pageBounds.x > 0 && gx == s.pageBounds.x) ? 1 : 0;
-            const int padR = (smooth && source.isPaged() && s.pageBounds.x + s.pageBounds.w < srcGrid.totalW &&
-                              gx + gw == s.pageBounds.x + s.pageBounds.w) ? 1 : 0;
-            const int padT = (smooth && source.isPaged() && s.pageBounds.y > 0 && gy == s.pageBounds.y) ? 1 : 0;
-            const int padB = (smooth && source.isPaged() && s.pageBounds.y + s.pageBounds.h < srcGrid.totalH &&
-                              gy + gh == s.pageBounds.y + s.pageBounds.h) ? 1 : 0;
+            const bool touchesInternalPageEdge = smooth && source.isPaged() &&
+                ((gx > 0 && gx == s.pageBounds.x) ||
+                 (gx + gw < srcGrid.totalW && gx + gw == s.pageBounds.x + s.pageBounds.w) ||
+                 (gy > 0 && gy == s.pageBounds.y) ||
+                 (gy + gh < srcGrid.totalH && gy + gh == s.pageBounds.y + s.pageBounds.h));
 
             float dstX0 = (float)dstR.x + (float)(gx - srcR.x) * scaleX;
             float dstY0 = (float)dstR.y + (float)(gy - srcR.y) * scaleY;
             float dstW = (float)gw * scaleX;
             float dstH = (float)gh * scaleY;
 
-            if (!(padL || padR || padT || padB))
+            if (!touchesInternalPageEdge)
             {
                 TEXFBO &srcTex = getSrcPageTex(s.pageIndex);
                 blitOneTexSliceToDest(dstP, dstGrid, srcTex,
@@ -1740,6 +1739,11 @@ static void stretchBltPaged(
                                       opacity, smooth, touchesTainted);
                 return;
             }
+
+            const int padL = (gx > 0) ? 1 : 0;
+            const int padR = (gx + gw < srcGrid.totalW) ? 1 : 0;
+            const int padT = (gy > 0) ? 1 : 0;
+            const int padB = (gy + gh < srcGrid.totalH) ? 1 : 0;
 
             if (gw + padL + padR > srcPageLimit && gw > 1)
             {
@@ -2619,50 +2623,52 @@ void Bitmap::radialBlur(int angle, int divisions)
             newGuard.request(b.w, b.h);
         }
 
+        glState.clearColor.pushSet(Vec4());
+        for (int dIdx = 0; dIdx < pageCount; ++dIdx)
+        {
+            FBO::bind(newGuard.owned[dIdx].fbo);
+            FBO::clear();
+        }
+        glState.clearColor.pop();
+
         ColorQuadArray qArray;
         qArray.resize(5);
         std::vector<Vertex> &vert = qArray.vertices;
         for (int k = 0; k < 4 * 5; ++k)
             vert[k].color = Vec4(1, 1, 1, opacity);
 
-        glState.clearColor.pushSet(Vec4());
-        glState.blendMode.pushSet(BlendAddition);
+        auto drawBlurChunk = [&](const TEXFBO &tex, const FloatRect &texRect,
+                                 int gx, int gy, int gw, int gh) {
+            int q = 0;
+            q += Quad::setTexPosRect(&vert[q * 4], texRect,
+                                     FloatRect((float)gx, (float)gy, (float)gw, (float)gh));
+            q += Quad::setTexPosRect(&vert[q * 4], texRect,
+                                     FloatRect((float)gx, (float)-gy, (float)gw, (float)-gh));
+            q += Quad::setTexPosRect(&vert[q * 4], texRect,
+                                     FloatRect((float)gx, (float)(2 * _height - gy), (float)gw, (float)-gh));
+            q += Quad::setTexPosRect(&vert[q * 4], texRect,
+                                     FloatRect((float)-gx, (float)gy, (float)-gw, (float)gh));
+            q += Quad::setTexPosRect(&vert[q * 4], texRect,
+                                     FloatRect((float)(2 * _width - gx), (float)gy, (float)-gw, (float)gh));
+            qArray.commit();
 
-        SimpleMatrixShader &shader = shState->shaders().simpleMatrix;
-        shader.bind();
+            glState.blendMode.pushSet(BlendAddition);
+            SimpleMatrixShader &shader = shState->shaders().simpleMatrix;
+            shader.bind();
+            TEX::bind(tex.tex);
+            shader.setTexSize(Vec2i(tex.width, tex.height));
+            TEX::setSmooth(true);
 
-        for (int dIdx = 0; dIdx < pageCount; ++dIdx)
-        {
-            BitmapPageRect db = grid.pageBounds(dIdx);
-            FBO::bind(newGuard.owned[dIdx].fbo);
-            FBO::clear();
-
-            glState.viewport.pushSet(IntRect(0, 0, db.w, db.h));
-            shader.applyViewportProj();
-
-            Transform trans;
-            trans.setOrigin(Vec2(_width / 2.0f, _height / 2.0f));
-            trans.setPosition(Vec2(_width / 2.0f - (float)db.x, _height / 2.0f - (float)db.y));
-
-            for (int sIdx = 0; sIdx < pageCount; ++sIdx)
+            for (int dIdx = 0; dIdx < pageCount; ++dIdx)
             {
-                BitmapPageRect sb = grid.pageBounds(sIdx);
-                FloatRect texRect(0, 0, (float)sb.w, (float)sb.h);
-                int q = 0;
-                q += Quad::setTexPosRect(&vert[q * 4], texRect,
-                                         FloatRect((float)sb.x, (float)sb.y, (float)sb.w, (float)sb.h));
-                q += Quad::setTexPosRect(&vert[q * 4], texRect,
-                                         FloatRect((float)sb.x, (float)-sb.y, (float)sb.w, (float)-sb.h));
-                q += Quad::setTexPosRect(&vert[q * 4], texRect,
-                                         FloatRect((float)sb.x, (float)(2 * _height - sb.y), (float)sb.w, (float)-sb.h));
-                q += Quad::setTexPosRect(&vert[q * 4], texRect,
-                                         FloatRect((float)-sb.x, (float)sb.y, (float)-sb.w, (float)sb.h));
-                q += Quad::setTexPosRect(&vert[q * 4], texRect,
-                                         FloatRect((float)(2 * _width - sb.x), (float)sb.y, (float)-sb.w, (float)sb.h));
-                qArray.commit();
+                BitmapPageRect db = grid.pageBounds(dIdx);
+                FBO::bind(newGuard.owned[dIdx].fbo);
+                glState.viewport.pushSet(IntRect(0, 0, db.w, db.h));
+                shader.applyViewportProj();
 
-                p->bindPageTex(sIdx, shader);
-                TEX::setSmooth(true);
+                Transform trans;
+                trans.setOrigin(Vec2(_width / 2.0f, _height / 2.0f));
+                trans.setPosition(Vec2(_width / 2.0f - (float)db.x, _height / 2.0f - (float)db.y));
 
                 for (int step = 0; step < divisions; ++step)
                 {
@@ -2671,14 +2677,76 @@ void Bitmap::radialBlur(int angle, int divisions)
                     qArray.draw();
                 }
 
-                TEX::setSmooth(false);
+                glState.viewport.pop();
             }
 
-            glState.viewport.pop();
-        }
+            TEX::setSmooth(false);
+            glState.blendMode.pop();
+        };
 
-        glState.blendMode.pop();
-        glState.clearColor.pop();
+        for (int sIdx = 0; sIdx < pageCount; ++sIdx)
+        {
+            BitmapPageRect sb = grid.pageBounds(sIdx);
+            std::function<void(int, int, int, int)> emitBlurSub = [&](int gx, int gy, int gw, int gh) {
+                const bool touchesInternalPageEdge =
+                    (gx > 0 && gx == sb.x) ||
+                    (gx + gw < _width && gx + gw == sb.x + sb.w) ||
+                    (gy > 0 && gy == sb.y) ||
+                    (gy + gh < _height && gy + gh == sb.y + sb.h);
+
+                if (!touchesInternalPageEdge)
+                {
+                    drawBlurChunk(p->pages[sIdx],
+                                  FloatRect((float)(gx - sb.x), (float)(gy - sb.y), (float)gw, (float)gh),
+                                  gx, gy, gw, gh);
+                    return;
+                }
+
+                const int padL = (gx > 0) ? 1 : 0;
+                const int padR = (gx + gw < _width) ? 1 : 0;
+                const int padT = (gy > 0) ? 1 : 0;
+                const int padB = (gy + gh < _height) ? 1 : 0;
+
+                if (gw + padL + padR > grid.pageMax && gw > 1)
+                {
+                    int half = gw / 2;
+                    emitBlurSub(gx, gy, half, gh);
+                    emitBlurSub(gx + half, gy, gw - half, gh);
+                    return;
+                }
+                if (gh + padT + padB > grid.pageMax && gh > 1)
+                {
+                    int half = gh / 2;
+                    emitBlurSub(gx, gy, gw, half);
+                    emitBlurSub(gx, gy + half, gw, gh - half);
+                    return;
+                }
+
+                TexPoolGuard haloGuard;
+                const int hx0 = gx - padL;
+                const int hy0 = gy - padT;
+                const int hw = gw + padL + padR;
+                const int hh = gh + padT + padB;
+                TEXFBO &halo = haloGuard.request(hw, hh);
+
+                grid.forEachSlice(hx0, hy0, hw, hh, [&](const BitmapPageSlice &piece) {
+                    IntRect srcSub(piece.localRect.x, piece.localRect.y,
+                                   piece.localRect.w, piece.localRect.h);
+                    IntRect dstSub(piece.globalRect.x - hx0, piece.globalRect.y - hy0,
+                                   piece.globalRect.w, piece.globalRect.h);
+                    GLMeta::blitBegin(halo, false, SameScale);
+                    GLMeta::blitSource(p->pages[piece.pageIndex], SameScale);
+                    GLMeta::blitRectangle(srcSub, dstSub, false);
+                    GLMeta::blitEnd();
+                });
+
+                drawBlurChunk(halo,
+                              FloatRect((float)padL, (float)padT, (float)gw, (float)gh),
+                              gx, gy, gw, gh);
+            };
+
+            emitBlurSub(sb.x, sb.y, sb.w, sb.h);
+        }
 
         std::swap(p->pages, newGuard.owned);
         p->addTaintedArea(rect());
