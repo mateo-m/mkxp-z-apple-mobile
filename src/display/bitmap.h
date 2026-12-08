@@ -206,7 +206,7 @@ private:
 	sigslot::connection loresDispCon;
 	const char *klassName() const { return "bitmap"; }
 
-	BitmapPrivate *p;
+	BitmapPrivate *p = nullptr;
 
 	void loresDisposal();
 };

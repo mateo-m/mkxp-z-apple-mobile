@@ -631,6 +631,63 @@ check_paged('Tilemap draws directly from pages when tileset exceeds atlas capaci
   end
 end
 
+check_paged('Window renders paged hires windowskin across pages') do
+  hires_w = (PAGE_LIMIT / 2) * 3
+  EngineTest.bitmap(192, 128) do |skin|
+    skin.fill_rect(0, 0, 192, 128, BLUE)
+    EngineTest.bitmap(hires_w, 128) do |hires|
+      hires.fill_rect(0, 0, PAGE_LIMIT, 128, RED)
+      hires.fill_rect(PAGE_LIMIT, 0, PAGE_LIMIT / 2, 128, GREEN)
+      skin.hires = hires
+
+      EngineTest.owning(Window.new) do |win|
+        win.windowskin = skin
+        win.x = 0
+        win.y = 0
+        win.width = 128
+        win.height = 128
+        win.opacity = 255
+        win.back_opacity = 255
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [64, 64], RED_PIXEL, 'hires skin bg on page 0')
+          EngineTest.assert_pixel(snap, [4, 4], GREEN_PIXEL, 'hires skin border on page 1')
+        end
+      end
+    end
+  end
+end
+
+check_paged('Tilemap animates paged autotile beyond eight frames') do
+  far_frame = (PAGE_LIMIT / 96) + 2
+  at_w = (far_frame + 2) * 96
+  EngineTest.bitmap(256, 32) do |tileset|
+    EngineTest.bitmap(at_w, 128) do |autotile|
+      autotile.fill_rect(0, 0, 96, 128, RED)
+      autotile.fill_rect(far_frame * 96, 0, 96, 128, GREEN)
+
+      EngineTest.owning(Tilemap.new) do |tilemap|
+        tilemap.tileset = tileset
+        tilemap.autotiles[0] = autotile
+        map_data = Table.new(4, 4, 3)
+        map_data[0, 0, 0] = 48
+        tilemap.map_data = map_data
+        tilemap.priorities = Table.new(392)
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [16, 16], RED_PIXEL, 'paged autotile frame 0')
+        end
+
+        (far_frame * 15).times { tilemap.update }
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [16, 16], GREEN_PIXEL, 'paged autotile far frame on page 1')
+        end
+      end
+    end
+  end
+end
+
 check_paged('bitmap past real_max_size renders without mega?') do
   tall_h = Bitmap.real_max_size + 64
   EngineTest.bitmap(32, tall_h) do |bitmap|

@@ -682,7 +682,6 @@ Bitmap::Bitmap(const char *filename)
         std::string hiresFilename = hiresPrefix + filenameStd;
         try {
             hiresBitmap = new Bitmap(hiresFilename.c_str());
-            hiresBitmap->setLores(this);
         }
         catch (const Exception &e)
         {
@@ -748,8 +747,10 @@ Bitmap::Bitmap(const char *filename)
             delete handler.gif_data;
             
             p->gl = texfbo;
-            if (p->selfHires != nullptr && !p->selfHires->isPaged()) {
-                p->gl.selfHires = &p->selfHires->getGLTypes();
+            if (p->selfHires != nullptr) {
+                p->selfHires->setLores(this);
+                if (!p->selfHires->isPaged())
+                    p->gl.selfHires = &p->selfHires->getGLTypes();
             }
             p->addTaintedArea(rect());
             return;
@@ -809,6 +810,8 @@ Bitmap::Bitmap(const char *filename)
         gif_finalise(handler.gif);
         delete handler.gif;
         delete handler.gif_data;
+        if (p->selfHires != nullptr)
+            p->selfHires->setLores(this);
         p->addTaintedArea(rect());
         return;
     }
@@ -845,7 +848,6 @@ Bitmap::Bitmap(int width, int height, bool isHires)
         int hiresWidth = (int)lround(scalingFactor * width);
         int hiresHeight = (int)lround(scalingFactor * height);
         hiresBitmap = new Bitmap(hiresWidth, hiresHeight, true);
-        hiresBitmap->setLores(this);
     }
 
     TEXFBO tex;
@@ -860,8 +862,10 @@ Bitmap::Bitmap(int width, int height, bool isHires)
     p = new BitmapPrivate(this);
     p->gl = tex;
     p->selfHires = hiresBitmap;
-    if (p->selfHires != nullptr && !p->selfHires->isPaged()) {
-        p->gl.selfHires = &p->selfHires->getGLTypes();
+    if (p->selfHires != nullptr) {
+        p->selfHires->setLores(this);
+        if (!p->selfHires->isPaged())
+            p->gl.selfHires = &p->selfHires->getGLTypes();
     }
     
     clear();
@@ -1019,21 +1023,25 @@ Bitmap::Bitmap(TEXFBO &other)
     if (other.selfHires != nullptr) {
         // Create a high-res version as well.
         hiresBitmap = new Bitmap(*other.selfHires);
-        hiresBitmap->setLores(this);
     }
 
-    p = new BitmapPrivate(this);
-    p->selfHires = hiresBitmap;
-
+    TEXFBO tex;
     try {
-        p->gl = shState->texPool().request(other.width, other.height);
+        tex = shState->texPool().request(other.width, other.height);
     } catch (const Exception &e) {
-        delete p;
+        if (hiresBitmap)
+            delete hiresBitmap;
         throw e;
     }
 
-    if (p->selfHires != nullptr && !p->selfHires->isPaged()) {
-        p->gl.selfHires = &p->selfHires->getGLTypes();
+    p = new BitmapPrivate(this);
+    p->gl = tex;
+    p->selfHires = hiresBitmap;
+
+    if (p->selfHires != nullptr) {
+        p->selfHires->setLores(this);
+        if (!p->selfHires->isPaged())
+            p->gl.selfHires = &p->selfHires->getGLTypes();
     }
 
     // Skip blitting to lores texture, since only the hires one will be displayed.
@@ -1054,7 +1062,6 @@ Bitmap::Bitmap(SDL_Surface *imgSurf, SDL_Surface *imgSurfHires, bool forceMega)
     if (imgSurfHires != nullptr) {
         // Create a high-res version as well.
         hiresBitmap = new Bitmap(imgSurfHires, nullptr);
-        hiresBitmap->setLores(this);
     }
 
     initFromSurface(imgSurf, hiresBitmap, forceMega);
@@ -1130,6 +1137,9 @@ void Bitmap::initFromSurface(SDL_Surface *imgSurf, Bitmap *hiresBitmap, bool for
         SDL_FreeSurface(imgSurf);
     }
     
+    if (p->selfHires != nullptr)
+        p->selfHires->setLores(this);
+
     p->addTaintedArea(rect());
 }
 
@@ -4394,7 +4404,7 @@ void Bitmap::releaseResources()
     p->dropHeldText();
 
     loresDispCon.disconnect();
-    if (p->selfLores && !p->selfLores->isDisposed() && p->selfLores->p->selfHires == this)
+    if (p->selfLores && !p->selfLores->isDisposed() && p->selfLores->p && p->selfLores->p->selfHires == this)
     {
         p->selfLores->p->selfHires = nullptr;
         p->selfLores->p->gl.selfHires = nullptr;

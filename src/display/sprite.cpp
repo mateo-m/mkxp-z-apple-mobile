@@ -1356,14 +1356,6 @@ void Sprite::draw()
                 }
             };
 
-#ifdef MKXPZ_SSL
-            if (scalingMethod == xBRZ)
-            {
-                XbrzShader &shader = shState->shaders().xbrz;
-                shader.setTargetScale(Vec2((float)(shState->config().xbrzScalingFactor), (float)(shState->config().xbrzScalingFactor)));
-            }
-#endif
-
             const bool singlePageNeedsHalo = haloRadius > 0 && p->pagedSinglePage >= 0 &&
                 ((p->pagedSingleBounds.x > 0 && sx0 - p->pagedSingleBounds.x < haloRadius) ||
                  (p->pagedSingleBounds.x + p->pagedSingleBounds.w < grid.totalW &&

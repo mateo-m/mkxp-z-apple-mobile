@@ -270,6 +270,14 @@ struct TilemapPrivate
 		/* The number of frames for each autotile */
 		int nATFrames[autotileCount] = {1};
 
+		/* Frame counts passed to TilemapShader; dynamic autotiles (>8 frames
+		 * or >32 small frames) stream their active frame into slot 0 so the
+		 * shader samples slot 0 with frame count 1. */
+		int shaderATFrames[autotileCount] = {1};
+		bool dynamicATs[autotileCount] = {false};
+		bool hasDynamicATs = false;
+		uint32_t lastDynamicATStep = UINT32_MAX;
+
 		/* Draw regular tiles directly from paged tileset pages when
 		 * the tileset is too tall for a single GPU atlas texture. */
 		bool directTileset = false;
@@ -468,9 +476,14 @@ struct TilemapPrivate
 
 		usableATs.clear();
 		animatedATs.clear();
+		atlas.hasDynamicATs = false;
+		atlas.lastDynamicATStep = UINT32_MAX;
 
 		for (int i = 0; i < autotileCount; ++i)
 		{
+			atlas.dynamicATs[i] = false;
+			atlas.shaderATFrames[i] = 1;
+
 			if (nullOrDisposed(autotiles[i]) || autotiles[i]->megaSurface())
 			{
 				atlas.nATFrames[i] = 1;
@@ -482,13 +495,34 @@ struct TilemapPrivate
 			if (autotiles[i]->height() == 32)
 			{
 				atlas.smallATs[i] = true;
-				atlas.nATFrames[i] = autotiles[i]->width()/32;
+				atlas.nATFrames[i] = std::max(1, autotiles[i]->width()/32);
+				const int maxStaticSmallFrames = atFrames * (autotileH / 32);
+				if (atlas.nATFrames[i] > maxStaticSmallFrames)
+				{
+					atlas.dynamicATs[i] = true;
+					atlas.hasDynamicATs = true;
+					atlas.shaderATFrames[i] = 1;
+				}
+				else
+				{
+					atlas.shaderATFrames[i] = atlas.nATFrames[i];
+				}
 				animatedATs.push_back(i);
 			}
 			else
 			{
 				atlas.smallATs[i] = false;
-				atlas.nATFrames[i] = autotiles[i]->width()/autotileW;
+				atlas.nATFrames[i] = std::max(1, autotiles[i]->width()/autotileW);
+				if (atlas.nATFrames[i] > atFrames)
+				{
+					atlas.dynamicATs[i] = true;
+					atlas.hasDynamicATs = true;
+					atlas.shaderATFrames[i] = 1;
+				}
+				else
+				{
+					atlas.shaderATFrames[i] = atlas.nATFrames[i];
+				}
 				if (atlas.nATFrames[i] > 1)
 					animatedATs.push_back(i);
 			}
@@ -557,6 +591,62 @@ struct TilemapPrivate
 		buffersDirty = true;
 	}
 
+	static void blitBitmapToAtlas(Bitmap *bm, const IntRect &src, const Vec2i &dst)
+	{
+		if (!bm->isPaged())
+		{
+			GLMeta::blitRectangle(src, dst);
+			return;
+		}
+		bm->pageGrid().forEachSlice(src.x, src.y, src.w, src.h, [&](const BitmapPageSlice &s) {
+			GLMeta::blitSource(bm->pageAt(s.pageIndex));
+			GLMeta::blitRectangle(
+				IntRect(s.localRect.x, s.localRect.y, s.localRect.w, s.localRect.h),
+				Vec2i(dst.x + (s.globalRect.x - src.x), dst.y + (s.globalRect.y - src.y)));
+		});
+	}
+
+	void blitDynamicAutotiles(uint32_t aniStep)
+	{
+		if (!atlas.hasDynamicATs)
+			return;
+
+		glState.scissorTest.pushSet(false);
+		GLMeta::blitBegin(atlas.gl);
+
+		for (size_t i = 0; i < atlas.usableATs.size(); ++i)
+		{
+			const uint8_t atInd = atlas.usableATs[i];
+			if (!atlas.dynamicATs[atInd])
+				continue;
+
+			Bitmap *autotile = autotiles[atInd];
+			if (nullOrDisposed(autotile))
+				continue;
+			autotile->ensureNonAnimated();
+
+			const int frame = (int)(aniStep % (uint32_t)atlas.nATFrames[atInd]);
+			if (!autotile->isPaged())
+				GLMeta::blitSource(autotile->getGLTypes());
+
+			if (atlas.smallATs[atInd])
+			{
+				blitBitmapToAtlas(autotile, IntRect(32 * frame, 0, 32, 32),
+				                  Vec2i(0, atInd * autotileH));
+			}
+			else
+			{
+				int blitH = std::min(autotile->height(), autotileH);
+				blitBitmapToAtlas(autotile, IntRect(autotileW * frame, 0, autotileW, blitH),
+				                  Vec2i(0, atInd * autotileH));
+			}
+		}
+
+		GLMeta::blitEnd();
+		glState.scissorTest.pop();
+		atlas.lastDynamicATStep = aniStep;
+	}
+
 	/* Assembles atlas from tileset and autotile bitmaps */
 	void buildAtlas()
 	{
@@ -579,19 +669,7 @@ struct TilemapPrivate
 
 		GLMeta::blitBegin(atlas.gl);
 
-		auto blitBitmapToAtlas = [](Bitmap *bm, const IntRect &src, const Vec2i &dst) {
-			if (!bm->isPaged())
-			{
-				GLMeta::blitRectangle(src, dst);
-				return;
-			}
-			bm->pageGrid().forEachSlice(src.x, src.y, src.w, src.h, [&](const BitmapPageSlice &s) {
-				GLMeta::blitSource(bm->pageAt(s.pageIndex));
-				GLMeta::blitRectangle(
-					IntRect(s.localRect.x, s.localRect.y, s.localRect.w, s.localRect.h),
-					Vec2i(dst.x + (s.globalRect.x - src.x), dst.y + (s.globalRect.y - src.y)));
-			});
-		};
+		const uint32_t aniStep = tiles.aniIdx / atFrameDur;
 
 		/* Blit autotiles */
 		for (size_t i = 0; i < atlas.usableATs.size(); ++i)
@@ -612,7 +690,21 @@ struct TilemapPrivate
 			if (!autotile->isPaged())
 				GLMeta::blitSource(autotile->getGLTypes());
 
-			if (atW <= autotileW && tiles.animated && !atlas.smallATs[atInd])
+			if (atlas.dynamicATs[atInd])
+			{
+				const int frame = (int)(aniStep % (uint32_t)atlas.nATFrames[atInd]);
+				if (atlas.smallATs[atInd])
+				{
+					blitBitmapToAtlas(autotile, IntRect(32 * frame, 0, 32, 32),
+					                  Vec2i(0, atInd * autotileH));
+				}
+				else
+				{
+					blitBitmapToAtlas(autotile, IntRect(autotileW * frame, 0, autotileW, blitH),
+					                  Vec2i(0, atInd * autotileH));
+				}
+			}
+			else if (atW <= autotileW && tiles.animated && !atlas.smallATs[atInd])
 			{
 				/* Static autotile */
 				for (int j = 0; j < atFrames; ++j)
@@ -638,6 +730,7 @@ struct TilemapPrivate
 		}
 
 		GLMeta::blitEnd();
+		atlas.lastDynamicATStep = aniStep;
 
 		/* Blit tileset */
 		if (atlas.directTileset)
@@ -1006,7 +1099,7 @@ struct TilemapPrivate
 			tilemapShader.setColor(color->norm);
 			tilemapShader.setOpacity(opacity.norm);
 			tilemapShader.setAniIndex(tiles.aniIdx / atFrameDur);
-			tilemapShader.setATFrames(atlas.nATFrames);
+			tilemapShader.setATFrames(atlas.shaderATFrames);
 			shaderVar = &tilemapShader;
 		}
 		else
@@ -1061,7 +1154,7 @@ struct TilemapPrivate
 					tilemapShader.setColor(color->norm);
 					tilemapShader.setOpacity(opacity.norm);
 					tilemapShader.setAniIndex(0);
-					tilemapShader.setATFrames(atlas.nATFrames);
+					tilemapShader.setATFrames(atlas.shaderATFrames);
 					shader = &tilemapShader;
 				}
 				else
@@ -1220,6 +1313,12 @@ struct TilemapPrivate
 		{
 			buildAtlas();
 			atlasDirty = false;
+		}
+		else if (atlas.hasDynamicATs)
+		{
+			const uint32_t aniStep = tiles.aniIdx / atFrameDur;
+			if (aniStep != atlas.lastDynamicATStep)
+				blitDynamicAutotiles(aniStep);
 		}
 
 		if (mapViewportDirty)
