@@ -269,6 +269,10 @@ struct TilemapPrivate
 
 		/* The number of frames for each autotile */
 		int nATFrames[autotileCount] = {1};
+
+		/* Draw regular tiles directly from paged tileset pages when
+		 * the tileset is too tall for a single GPU atlas texture. */
+		bool directTileset = false;
 	} atlas;
 
 	/* Map viewport position */
@@ -276,9 +280,15 @@ struct TilemapPrivate
 
 	/* Ground layer vertices */
 	SVVector groundVert;
+	std::vector<int> groundTexPage;
 
 	/* ZLayer vertices */
 	SVVector zlayerVert[zlayersMax];
+	std::vector<int> zlayerTexPage[zlayersMax];
+
+	/* Per-quad texture source in VBO order when atlas.directTileset is true:
+	 * -1 = autotile atlas, >= 0 = tileset page index. */
+	std::vector<int> allQuadTexPage;
 
 	/* Base quad indices of each zlayer
 	 * in the shared buffer */
@@ -435,10 +445,19 @@ struct TilemapPrivate
 
 		int atlasMax = std::min(glState.caps.maxTexSize, glState.caps.realMaxTexSize);
 		atlas.size = TileAtlas::minSize(atlas.efTilesetH, atlasMax);
+		atlas.directTileset = false;
 
 		if (atlas.size.x < 0)
-			throw Exception(Exception::MKXPError,
-		                    "Cannot allocate big enough texture for tileset atlas");
+		{
+			if (tileset->isPaged())
+			{
+				atlas.directTileset = true;
+				atlas.size = TileAtlas::minSize(0, atlasMax);
+			}
+			if (atlas.size.x < 0)
+				throw Exception(Exception::MKXPError,
+				                "Cannot allocate big enough texture for tileset atlas");
+		}
 	}
 
 	void updateAutotileInfo()
@@ -535,6 +554,7 @@ struct TilemapPrivate
 		shState->requestAtlasTex(atlas.size.x, atlas.size.y, atlas.gl);
 
 		atlasDirty = true;
+		buffersDirty = true;
 	}
 
 	/* Assembles atlas from tileset and autotile bitmaps */
@@ -543,7 +563,9 @@ struct TilemapPrivate
         updateAutotileInfo();
         tileset->ensureNonAnimated();
 
-		TileAtlas::BlitVec blits = TileAtlas::calcBlits(atlas.efTilesetH, atlas.size);
+		TileAtlas::BlitVec blits;
+		if (!atlas.directTileset)
+			blits = TileAtlas::calcBlits(atlas.efTilesetH, atlas.size);
 
 		/* Clear atlas */
 		FBO::bind(atlas.gl.fbo);
@@ -618,7 +640,11 @@ struct TilemapPrivate
 		GLMeta::blitEnd();
 
 		/* Blit tileset */
-		if (tileset->megaSurface())
+		if (atlas.directTileset)
+		{
+			/* Regular tiles are sampled directly from tileset GPU pages. */
+		}
+		else if (tileset->megaSurface())
 		{
 			/* Mega surface tileset */
 			SDL_Surface *tsSurf = tileset->megaSurface();
@@ -736,7 +762,7 @@ struct TilemapPrivate
 		return value;
 	}
 
-	void handleAutotile(int x, int y, int tileInd, SVVector *array)
+	void handleAutotile(int x, int y, int tileInd, SVVector *array, std::vector<int> *pageArray)
 	{
 		/* Which autotile [0-7] */
 		int atInd = tileInd / 48 - 1;
@@ -764,6 +790,8 @@ struct TilemapPrivate
 				/* Iterate over 4 vertices */
 				for (size_t j = 0; j < 4; ++j)
 					array->push_back(v[j]);
+				if (pageArray)
+					pageArray->push_back(-1);
 			}
 		}
 		else
@@ -776,6 +804,8 @@ struct TilemapPrivate
 			/* Iterate over 4 vertices */
 			for (size_t j = 0; j < 4; ++j)
 				array->push_back(v[j]);
+			if (pageArray)
+				pageArray->push_back(-1);
 		}
 	}
 
@@ -795,11 +825,14 @@ struct TilemapPrivate
 			return;
 
 		SVVector *targetArray;
+		std::vector<int> *targetPages = nullptr;
 
 		/* Prio 0 tiles are all part of the same ground layer */
 		if (prio == 0)
 		{
 			targetArray = &groundVert;
+			if (atlas.directTileset)
+				targetPages = &groundTexPage;
 		}
 		else
 		{
@@ -807,18 +840,51 @@ struct TilemapPrivate
 			if ((size_t)layerInd >= zlayersMax)
 				return;
 			targetArray = &zlayerVert[layerInd];
+			if (atlas.directTileset)
+				targetPages = &zlayerTexPage[layerInd];
 		}
 
 		/* Check for autotile */
 		if (tileInd < 48*8)
 		{
-			handleAutotile(x, y, tileInd, targetArray);
+			handleAutotile(x, y, tileInd, targetArray, targetPages);
 			return;
 		}
 
 		int tsInd = tileInd - 48*8;
 		int tileX = tsInd % 8;
 		int tileY = tsInd / 8;
+
+		if (atlas.directTileset)
+		{
+			const int srcX = tileX * 32;
+			const int srcY = tileY * 32;
+			if (srcX >= tileset->width() || srcY >= atlas.efTilesetH)
+				return;
+			const int tileW = std::min(32, tileset->width() - srcX);
+			const int tileH = std::min(32, atlas.efTilesetH - srcY);
+			if (tileW <= 0 || tileH <= 0)
+				return;
+
+			tileset->pageGrid().forEachSlice(
+				srcX, srcY, tileW, tileH,
+				[&](const BitmapPageSlice &s) {
+					FloatRect texRect((float)s.localRect.x + 0.5f,
+					                  (float)s.localRect.y + 0.5f,
+					                  std::max(0.0f, (float)s.localRect.w - 1.0f),
+					                  std::max(0.0f, (float)s.localRect.h - 1.0f));
+					FloatRect posRect((float)(x * 32 + (s.globalRect.x - srcX)),
+					                  (float)(y * 32 + (s.globalRect.y - srcY)),
+					                  (float)s.globalRect.w,
+					                  (float)s.globalRect.h);
+					SVertex v[4];
+					Quad::setTexPosRect(v, texRect, posRect);
+					for (size_t i = 0; i < 4; ++i)
+						targetArray->push_back(v[i]);
+					targetPages->push_back(s.pageIndex);
+				});
+			return;
+		}
 
 		Vec2i texPos = TileAtlas::tileToAtlasCoor(tileX, tileY, atlas.efTilesetH, atlas.size.y);
 		FloatRect texRect((float) texPos.x+0.5f, (float) texPos.y+0.5f, 31, 31);
@@ -834,9 +900,13 @@ struct TilemapPrivate
 	void clearQuadArrays()
 	{
 		groundVert.clear();
+		groundTexPage.clear();
 
 		for (size_t i = 0; i < zlayersMax; ++i)
+		{
 			zlayerVert[i].clear();
+			zlayerTexPage[i].clear();
+		}
 	}
 
 	void buildQuadArray()
@@ -911,6 +981,16 @@ struct TilemapPrivate
 
 		VBO::unbind();
 
+		allQuadTexPage.clear();
+		if (atlas.directTileset)
+		{
+			allQuadTexPage.reserve(quadCount);
+			allQuadTexPage.insert(allQuadTexPage.end(), groundTexPage.begin(), groundTexPage.end());
+			for (size_t i = 0; i < zlayersMax; ++i)
+				allQuadTexPage.insert(allQuadTexPage.end(),
+				                      zlayerTexPage[i].begin(), zlayerTexPage[i].end());
+		}
+
 		/* Ensure global IBO size */
 		shState->ensureQuadIBO(quadCount);
 	}
@@ -942,6 +1022,64 @@ struct TilemapPrivate
 	{
 		TEX::bind(atlas.gl.tex);
 		shader.setTexSize(atlas.size);
+	}
+
+	void drawDirectRange(size_t firstQuad, size_t quadCount)
+	{
+		if (firstQuad >= allQuadTexPage.size() || quadCount == 0)
+			return;
+
+		const size_t endQuad = std::min(firstQuad + quadCount, allQuadTexPage.size());
+		const bool hasEffect = color->hasEffect() || tone->hasEffect() || opacity != 255;
+
+		size_t i = firstQuad;
+		while (i < endQuad)
+		{
+			const int texPage = allQuadTexPage[i];
+			const size_t runStart = i;
+			while (i < endQuad && allQuadTexPage[i] == texPage)
+				++i;
+			const size_t runQuads = i - runStart;
+
+			ShaderBase *shader;
+			if (texPage < 0)
+			{
+				bindShader(shader);
+				bindAtlas(*shader);
+			}
+			else
+			{
+				if (nullOrDisposed(tileset) || !tileset->isPaged() ||
+				    texPage >= tileset->pageGrid().pageCount())
+					continue;
+				if (hasEffect)
+				{
+					TilemapShader &tilemapShader = shState->shaders().tilemap;
+					tilemapShader.bind();
+					tilemapShader.applyViewportProj();
+					tilemapShader.setTone(tone->norm);
+					tilemapShader.setColor(color->norm);
+					tilemapShader.setOpacity(opacity.norm);
+					tilemapShader.setAniIndex(0);
+					tilemapShader.setATFrames(atlas.nATFrames);
+					shader = &tilemapShader;
+				}
+				else
+				{
+					SimpleShader &simpleShader = shState->shaders().simple;
+					simpleShader.bind();
+					simpleShader.applyViewportProj();
+					shader = &simpleShader;
+				}
+				tileset->bindPageTex(texPage, *shader);
+			}
+
+			shader->setTranslation(dispPos);
+			gl.DrawElements(GL_TRIANGLES,
+			                (GLsizei)(runQuads * 6),
+			                _GL_INDEX_TYPE,
+			                (GLvoid *)(runStart * sizeof(index_t) * 6));
+		}
 	}
 
 	void updateActiveElements(std::vector<int> &zlayerInd)
@@ -1133,6 +1271,17 @@ void GroundLayer::draw()
 	if (!p->opacity)
 		return;
 
+	if (p->atlas.directTileset)
+	{
+		glState.blendMode.pushSet(p->blendType);
+		GLMeta::vaoBind(p->tiles.vao);
+		p->drawDirectRange(0, p->zlayerBases[0]);
+		GLMeta::vaoUnbind(p->tiles.vao);
+		p->flashMap.draw(flashAlpha[p->flashAlphaIdx] / 255.f, p->dispPos);
+		glState.blendMode.pop();
+		return;
+	}
+
 	ShaderBase *shader;
 
 	p->bindShader(shader);
@@ -1186,6 +1335,18 @@ void ZLayer::draw()
 {
 	if (batchedFlag)
 		return;
+
+	if (p->atlas.directTileset)
+	{
+		if (!p->opacity || vboBatchCount == 0)
+			return;
+		glState.blendMode.pushSet(p->blendType);
+		GLMeta::vaoBind(p->tiles.vao);
+		p->drawDirectRange(p->zlayerBases[index], (size_t)(vboBatchCount / 6));
+		GLMeta::vaoUnbind(p->tiles.vao);
+		glState.blendMode.pop();
+		return;
+	}
 
 	ShaderBase *shader;
 

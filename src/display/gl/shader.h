@@ -84,7 +84,7 @@ public:
 	 * and loads it into the shaders uniform */
 	void applyViewportProj();
 
-	void setTexSize(const Vec2i &value);
+	virtual void setTexSize(const Vec2i &value);
 	void setTranslation(const Vec2i &value);
 
 protected:

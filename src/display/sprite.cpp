@@ -1276,6 +1276,17 @@ void Sprite::draw()
         const int sx1 = clamp((int)ceilf(effSrcX + effSrcW), 0, drawBm->width());
         const int sy1 = clamp((int)ceilf(effSrcY + effSrcH), 0, drawBm->height());
         const bool smooth = (scalingMethod == Bilinear);
+        int haloRadius = 0;
+        switch (scalingMethod)
+        {
+        case Bilinear: haloRadius = 1; break;
+        case Bicubic:  haloRadius = 2; break;
+        case Lanczos3: haloRadius = 3; break;
+#ifdef MKXPZ_SSL
+        case xBRZ:     haloRadius = 2; break;
+#endif
+        default:       haloRadius = 0; break;
+        }
 
         if (effSrcW > 0.0f && effSrcH > 0.0f && sx1 > sx0 && sy1 > sy0)
         {
@@ -1305,13 +1316,15 @@ void Sprite::draw()
             }
 #endif
 
-            const bool singlePageTouchesInternalEdge = smooth && p->pagedSinglePage >= 0 &&
-                ((sx0 > 0 && sx0 == p->pagedSingleBounds.x) ||
-                 (sx1 < grid.totalW && sx1 == p->pagedSingleBounds.x + p->pagedSingleBounds.w) ||
-                 (sy0 > 0 && sy0 == p->pagedSingleBounds.y) ||
-                 (sy1 < grid.totalH && sy1 == p->pagedSingleBounds.y + p->pagedSingleBounds.h));
+            const bool singlePageNeedsHalo = haloRadius > 0 && p->pagedSinglePage >= 0 &&
+                ((p->pagedSingleBounds.x > 0 && sx0 - p->pagedSingleBounds.x < haloRadius) ||
+                 (p->pagedSingleBounds.x + p->pagedSingleBounds.w < grid.totalW &&
+                  p->pagedSingleBounds.x + p->pagedSingleBounds.w - sx1 < haloRadius) ||
+                 (p->pagedSingleBounds.y > 0 && sy0 - p->pagedSingleBounds.y < haloRadius) ||
+                 (p->pagedSingleBounds.y + p->pagedSingleBounds.h < grid.totalH &&
+                  p->pagedSingleBounds.y + p->pagedSingleBounds.h - sy1 < haloRadius));
 
-            if (!p->wave.active && p->pagedSinglePage >= 0 && !singlePageTouchesInternalEdge)
+            if (!p->wave.active && p->pagedSinglePage >= 0 && !singlePageNeedsHalo)
             {
                 preparePagedPatternForRegion(effSrcX, effSrcY, effSrcW, effSrcH, p->pagedSingleBounds);
                 drawBm->bindPageTex(p->pagedSinglePage, *base);
@@ -1398,13 +1411,15 @@ void Sprite::draw()
                         if (iw <= 0 || ih <= 0)
                             return;
 
-                        const bool touchesInternalPageEdge = smooth &&
-                            ((ix0 > 0 && ix0 == s.pageBounds.x) ||
-                             (ix1 < grid.totalW && ix1 == s.pageBounds.x + s.pageBounds.w) ||
-                             (iy0 > 0 && iy0 == s.pageBounds.y) ||
-                             (iy1 < grid.totalH && iy1 == s.pageBounds.y + s.pageBounds.h));
+                        const bool needsHalo = haloRadius > 0 &&
+                            ((s.pageBounds.x > 0 && ix0 - s.pageBounds.x < haloRadius) ||
+                             (s.pageBounds.x + s.pageBounds.w < grid.totalW &&
+                              s.pageBounds.x + s.pageBounds.w - ix1 < haloRadius) ||
+                             (s.pageBounds.y > 0 && iy0 - s.pageBounds.y < haloRadius) ||
+                             (s.pageBounds.y + s.pageBounds.h < grid.totalH &&
+                              s.pageBounds.y + s.pageBounds.h - iy1 < haloRadius));
 
-                        if (!touchesInternalPageEdge)
+                        if (!needsHalo)
                         {
                             preparePagedPatternForRegion(cx0, cy0, cx1 - cx0, cy1 - cy0, s.pageBounds);
                             drawBm->bindPageTex(s.pageIndex, *base);
@@ -1417,10 +1432,10 @@ void Sprite::draw()
                             return;
                         }
 
-                        const int padL = (ix0 > 0) ? 1 : 0;
-                        const int padR = (ix1 < grid.totalW) ? 1 : 0;
-                        const int padT = (iy0 > 0) ? 1 : 0;
-                        const int padB = (iy1 < grid.totalH) ? 1 : 0;
+                        const int padL = std::min(haloRadius, ix0);
+                        const int padR = std::min(haloRadius, grid.totalW - ix1);
+                        const int padT = std::min(haloRadius, iy0);
+                        const int padB = std::min(haloRadius, grid.totalH - iy1);
 
                         if (iw + padL + padR > grid.pageMax && iw > 1)
                         {
@@ -1455,9 +1470,11 @@ void Sprite::draw()
                         TEX::bind(halo.tex);
                         base->setTexSize(Vec2i(hw, hh));
                         applyPageState(haloBounds);
-                        TEX::setSmooth(true);
+                        if (smooth)
+                            TEX::setSmooth(true);
                         drawChunk(cx0, cy0, cx1, cy1, (float)hx0, (float)hy0);
-                        TEX::setSmooth(false);
+                        if (smooth)
+                            TEX::setSmooth(false);
                     };
 
                     emitSub(gx0, gy0, gx1, gy1);
