@@ -34,6 +34,7 @@
 #include "util.h"
 
 #include <assert.h>
+#include <cmath>
 #include <vector>
 
 /* Regular (A) autotile patterns */
@@ -257,7 +258,7 @@ createShadowSet()
 	return surf;
 }
 
-static void doBlit(Bitmap *bm, const IntRect &src, const Vec2i &dst)
+static void doBlit(TEXFBO &tf, Bitmap *bm, const IntRect &src, const Vec2i &dst)
 {
 	/* Translate tile to pixel units */
 	IntRect _src(src.x*32, src.y*32, src.w*32, src.h*32);
@@ -266,6 +267,56 @@ static void doBlit(Bitmap *bm, const IntRect &src, const Vec2i &dst)
 
 	if (!SDL_IntersectRect(&_src, &bmr, &_src))
 		return;
+
+	Bitmap *drawBm = bm->hasHires() ? bm->getHires() : bm;
+	if (drawBm->isPaged())
+	{
+		const int srcW = bm->width();
+		const int srcH = bm->height();
+		const int hSrcX0 = (int)lround((double)_src.x * drawBm->width() / srcW);
+		const int hSrcY0 = (int)lround((double)_src.y * drawBm->height() / srcH);
+		const int hSrcX1 = (int)lround((double)(_src.x + _src.w) * drawBm->width() / srcW);
+		const int hSrcY1 = (int)lround((double)(_src.y + _src.h) * drawBm->height() / srcH);
+		const int hSrcW = hSrcX1 - hSrcX0;
+		const int hSrcH = hSrcY1 - hSrcY0;
+		if (hSrcW <= 0 || hSrcH <= 0)
+			return;
+
+		const bool dstHires = tf.selfHires != nullptr;
+		const double dstScaleX = dstHires ? (double)tf.selfHires->width / tf.width : 1.0;
+		const double dstScaleY = dstHires ? (double)tf.selfHires->height / tf.height : 1.0;
+		const double dstBaseX = (double)_dst.x * dstScaleX;
+		const double dstBaseY = (double)_dst.y * dstScaleY;
+		const double dstSpanW = (double)_src.w * dstScaleX;
+		const double dstSpanH = (double)_src.h * dstScaleY;
+
+		if (dstHires)
+		{
+			GLMeta::blitEnd();
+			GLMeta::blitBegin(*tf.selfHires, false);
+		}
+
+		drawBm->pageGrid().forEachSlice(hSrcX0, hSrcY0, hSrcW, hSrcH, [&](const BitmapPageSlice &s) {
+			const int dx0 = (int)lround(dstBaseX + (double)(s.globalRect.x - hSrcX0) * dstSpanW / hSrcW);
+			const int dy0 = (int)lround(dstBaseY + (double)(s.globalRect.y - hSrcY0) * dstSpanH / hSrcH);
+			const int dx1 = (int)lround(dstBaseX + (double)(s.globalRect.x + s.globalRect.w - hSrcX0) * dstSpanW / hSrcW);
+			const int dy1 = (int)lround(dstBaseY + (double)(s.globalRect.y + s.globalRect.h - hSrcY0) * dstSpanH / hSrcH);
+			if (dx1 <= dx0 || dy1 <= dy0)
+				return;
+			GLMeta::blitSource(drawBm->pageAt(s.pageIndex));
+			GLMeta::blitRectangle(
+				IntRect(s.localRect.x, s.localRect.y, s.localRect.w, s.localRect.h),
+				IntRect(dx0, dy0, dx1 - dx0, dy1 - dy0),
+				false);
+		});
+
+		if (dstHires)
+		{
+			GLMeta::blitEnd();
+			GLMeta::blitBegin(tf, true);
+		}
+		return;
+	}
 
 	GLMeta::blitRectangle(_src, _dst);
 }
@@ -316,12 +367,14 @@ void build(TEXFBO &tf, Bitmap *bitmaps[BM_COUNT])
 #define EXEC_BLITS(part) \
 	if (!nullOrDisposed(bm = bitmaps[BM_##part])) \
 	{ \
-		GLMeta::blitSource(bm->getGLTypes()); \
+		Bitmap *drawBm = bm->hasHires() ? bm->getHires() : bm; \
+		if (!drawBm->isPaged()) \
+			GLMeta::blitSource(bm->getGLTypes()); \
 		for (size_t i = 0; i < blits##part##N; ++i) \
 		{\
 			const IntRect &src = blits##part[i].src; \
 			const Vec2i &dst = blits##part[i].dst; \
-			doBlit(bm, src, dst); \
+			doBlit(tf, bm, src, dst); \
 		} \
 	}
 

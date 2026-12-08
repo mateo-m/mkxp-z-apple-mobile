@@ -34,6 +34,7 @@
 #include "texpool.h"
 #include "glstate.h"
 
+#include <cmath>
 #include "sigslot/signal.hpp"
 
 template<typename T>
@@ -431,6 +432,41 @@ struct WindowPrivate
 		baseTexDirty = true;
 	}
 
+	static void drawWindowskinQuads(Bitmap *skin, ShaderBase &shader,
+	                                const Vec2i &translation,
+	                                ColorQuadArray &arr,
+	                                size_t firstQuad, size_t quadCount,
+	                                bool smooth)
+	{
+		if (quadCount == 0)
+			return;
+
+		Bitmap *drawBm = skin->hasHires() ? skin->getHires() : skin;
+		if (!drawBm->isPaged())
+		{
+			skin->bindTex(shader);
+			if (smooth)
+				TEX::setSmooth(true);
+			arr.draw(firstQuad, quadCount);
+			if (smooth)
+				TEX::setSmooth(false);
+			return;
+		}
+
+		const size_t endQuad = std::min(firstQuad + quadCount, arr.count());
+		for (size_t qi = firstQuad; qi < endQuad; ++qi)
+		{
+			const Vertex *v = &arr.vertices[qi * 4];
+			FloatRect srcRect(v[0].texPos.x, v[0].texPos.y,
+			                  v[2].texPos.x - v[0].texPos.x,
+			                  v[2].texPos.y - v[0].texPos.y);
+			FloatRect dstRect(v[0].pos.x, v[0].pos.y,
+			                  v[2].pos.x - v[0].pos.x,
+			                  v[2].pos.y - v[0].pos.y);
+			skin->drawPagedQuad(shader, translation, srcRect, dstRect, v[0].color, smooth);
+		}
+	}
+
 	void redrawBaseTex()
 	{
 		/* Discard old buffer */
@@ -451,26 +487,23 @@ struct WindowPrivate
 		FBO::clear();
 
 		/* Repaint base */
-		windowskin->bindTex(shader);
-		TEX::setSmooth(true);
-
 		/* We need to blit the background without blending,
 		 * because we want to retain its correct alpha value.
 		 * Otherwise it would be mutliplied by the backgrounds 0 alpha */
 		glState.blend.pushSet(false);
 
-		baseQuadArray.draw(0, backgroundVert.count);
+		drawWindowskinQuads(windowskin, shader, Vec2i(), baseQuadArray, 0, backgroundVert.count, true);
 
 		/* Now draw the rest (ie. the frame) with blending */
 		glState.blend.pop();
 		glState.blendMode.pushSet(BlendNormal);
 
-		baseQuadArray.draw(backgroundVert.count, baseQuadArray.count()-backgroundVert.count);
+		drawWindowskinQuads(windowskin, shader, Vec2i(), baseQuadArray,
+		                    backgroundVert.count, baseQuadArray.count()-backgroundVert.count, true);
 
 		glState.clearColor.pop();
 		glState.blendMode.pop();
 		glState.viewport.pop();
-		TEX::setSmooth(false);
 	}
 
 	void buildControlsVert()
@@ -588,12 +621,7 @@ struct WindowPrivate
 		}
 		else
 		{
-			windowskin->bindTex(shader);
-			TEX::setSmooth(true);
-
-			baseQuadArray.draw();
-
-			TEX::setSmooth(false);
+			drawWindowskinQuads(windowskin, shader, position + sceneOffset, baseQuadArray, 0, baseQuadArray.count(), true);
 		}
 	}
 
@@ -631,12 +659,7 @@ struct WindowPrivate
 			shader.setTranslation(efPos);
 
 			/* Draw arrows / cursors */
-			windowskin->bindTex(shader);
-			TEX::setSmooth(true);
-
-			controlsQuadArray.draw(0, controlsQuadCount);
-
-			TEX::setSmooth(false);
+			drawWindowskinQuads(windowskin, shader, efPos, controlsQuadArray, 0, controlsQuadCount, true);
 		}
 
 		if (!nullOrDisposed(contents))
@@ -646,8 +669,40 @@ struct WindowPrivate
 
 			shader.setTranslation(efPos + (Vec2i(16) - contentsOffset));
 
-			contents->bindTex(shader);
-			contentsQuad.draw();
+			Bitmap *drawContents = contents->hasHires() ? contents->getHires() : contents;
+			if (drawContents->isPaged())
+			{
+				const float sx = (contents->width() > 0) ? (float)drawContents->width() / (float)contents->width() : 1.0f;
+				const float sy = (contents->height() > 0) ? (float)drawContents->height() / (float)contents->height() : 1.0f;
+				int visW = size.x - 32;
+				int visH = size.y - 32;
+				if (visW > 0 && visH > 0)
+				{
+					int hx0 = clamp((int)floorf(contentsOffset.x * sx), 0, drawContents->width());
+					int hy0 = clamp((int)floorf(contentsOffset.y * sy), 0, drawContents->height());
+					int hx1 = clamp((int)ceilf((contentsOffset.x + visW) * sx), 0, drawContents->width());
+					int hy1 = clamp((int)ceilf((contentsOffset.y + visH) * sy), 0, drawContents->height());
+
+					Quad &q = shState->gpQuad();
+					q.setColor(Vec4(1, 1, 1, contentsOpacity.norm));
+					drawContents->pageGrid().forEachSlice(
+						hx0, hy0, hx1 - hx0, hy1 - hy0,
+						[&](const BitmapPageSlice &s) {
+							drawContents->bindPageTex(s.pageIndex, shader);
+							q.setTexPosRect(
+								FloatRect((float)s.localRect.x, (float)s.localRect.y,
+								          (float)s.localRect.w, (float)s.localRect.h),
+								FloatRect((float)s.globalRect.x / sx, (float)s.globalRect.y / sy,
+								          (float)s.globalRect.w / sx, (float)s.globalRect.h / sy));
+							q.draw();
+						});
+				}
+			}
+			else
+			{
+				contents->bindTex(shader);
+				contentsQuad.draw();
+			}
 		}
 
 		glState.scissorBox.pop();
@@ -770,8 +825,6 @@ void Window::setContents(Bitmap *value)
 	}
 
 	p->contentsDispCon = value->wasDisposed.connect(&WindowPrivate::contentsDisposal, p);
-
-	value->ensureNonMega();
 
 	p->contentsQuad.setTexPosRect(value->rect(), value->rect());
 }

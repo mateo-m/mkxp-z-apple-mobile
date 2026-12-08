@@ -1,20 +1,17 @@
-# Mega-surface regression suite.
+# Paged GPU bitmap regression suite.
 #
 # Adapted from tests/mega-bitmap/mega-bitmap-test.rb in upstream
 # mkxp-z (Copyright 2023-2026 Splendide Imaginarius, GPLv2+). The
 # upstream suite dumps PNG files for a person to look at, and it
 # builds 16383-pixel-wide bitmaps to get past the hardware texture
-# limit. This version keeps the operation coverage but asserts the
-# result, and it forces mega surfaces through the "maxTextureSize"
-# key in mkxp.json instead, so every bitmap here stays small enough
-# to run on a phone in a few seconds.
+# limit. This version keeps the operation coverage and asserts the
+# result, and it forces GPU paging through the "maxTextureSize" key
+# in mkxp.json instead, so every bitmap here stays small enough to
+# run on a phone in a few seconds.
 #
-# A mega surface is a bitmap too large for one GPU texture. The
-# engine keeps it in main memory as an SDL surface, so every drawing
-# operation needs a second, CPU-side implementation. Each check
-# below therefore runs twice. On an ordinary bitmap it must always
-# pass. On a mega surface it reports PEND until the engine implements
-# that operation.
+# Oversized bitmaps split into a shared grid of GPU page textures
+# inside C++ and report mega? == false, so every Bitmap operation and
+# display consumer must pass with zero PENDs.
 #
 # Run it with tools/run-engine-tests.sh, or
 # point any mkxp-z build at this directory (see README.md).
@@ -41,13 +38,16 @@ BLUE_PIXEL = [0, 0, 255, 255].freeze
 CLEAR_PIXEL = [0, 0, 0, 0].freeze
 
 # The two kinds of bitmap every check runs against. A bitmap wider
-# than the texture limit becomes a mega surface, and one pixel past
-# the limit costs about as much memory as the small case.
-Kind = Struct.new(:label, :width, :height, :mega)
+# than the texture limit splits into GPU pages (mega? == false), and
+# 64 pixels past the limit costs little memory while leaving room to
+# test page-seam operations.
+Kind = Struct.new(:label, :width, :height, :paged)
+
+PAGE_LIMIT = [Bitmap.max_size, Bitmap.real_max_size].min
 
 KINDS = [
   Kind.new('small', 64, 32, false),
-  Kind.new('mega', Bitmap.max_size + 1, 32, true)
+  Kind.new('paged', PAGE_LIMIT + 64, 32, true)
 ].freeze
 
 # Each check registers itself here and then runs once per kind, so
@@ -71,11 +71,11 @@ check('a new bitmap has the size it was asked for') do |kind|
   end
 end
 
-# This check guards the rest. If the engine ignored "maxTextureSize",
-# the mega half of the run would be a second small run in disguise.
-check('the mega flag matches the size') do |kind|
+# Oversized bitmaps live on the GPU as page textures, never CPU mega
+# surfaces, so mega? is always false.
+check('mega? is false even past the texture limit') do |kind|
   EngineTest.bitmap(kind.width, kind.height) do |bitmap|
-    EngineTest.assert_equal(kind.mega, bitmap.mega?, 'mega?')
+    EngineTest.assert_equal(false, bitmap.mega?, 'mega?')
   end
 end
 
@@ -287,17 +287,468 @@ check('a Window accepts the bitmap as contents') do |kind|
   end
 end
 
-EngineTest.suite('mega-bitmap', KINDS.size * CASES.size)
+# Seam-specific checks run once on paged bitmaps (crossing PAGE_LIMIT).
+# rubocop:disable Style/MutableConstant -- the checks register into it.
+PAGED_CASES = []
+# rubocop:enable Style/MutableConstant
+
+def check_paged(name, &body)
+  PAGED_CASES << [name, body]
+end
+
+check_paged('blur carries colour across the page seam') do
+  EngineTest.bitmap(PAGE_LIMIT + 64, 32, RED) do |bitmap|
+    bitmap.fill_rect(PAGE_LIMIT, 0, 64, 32, BLUE)
+    bitmap.blur
+    left = EngineTest.pixel(bitmap, [PAGE_LIMIT - 1, 16])
+    right = EngineTest.pixel(bitmap, [PAGE_LIMIT, 16])
+    EngineTest.assert(left[2] > 0, "blue did not cross seam left: #{left.inspect}")
+    EngineTest.assert(right[0] > 0, "red did not cross seam right: #{right.inspect}")
+  end
+end
+
+check_paged('radial_blur interpolates across the page seam') do
+  EngineTest.bitmap(PAGE_LIMIT + 64, 64, RED) do |bitmap|
+    bitmap.fill_rect(PAGE_LIMIT, 0, 64, 64, BLUE)
+    bitmap.radial_blur(2, 2)
+    seam = EngineTest.pixel(bitmap, [PAGE_LIMIT, 32])
+    EngineTest.assert(seam[0] > 15 && seam[2] > 150,
+                      "radial_blur clamped at page seam: #{seam.inspect}")
+  end
+end
+
+check_paged('stretch_blt blends, flips, and self-blits across the page seam') do
+  EngineTest.bitmap(PAGE_LIMIT + 64, 32, RED) do |dst|
+    EngineTest.bitmap(32, 16, Color.new(0, 0, 255, 128)) do |src|
+      dst.stretch_blt(Rect.new(PAGE_LIMIT - 16, 4, 32, 16), src, src.rect)
+    end
+    left = EngineTest.pixel(dst, [PAGE_LIMIT - 1, 10])
+    right = EngineTest.pixel(dst, [PAGE_LIMIT, 10])
+    EngineTest.assert(left[0] > 80 && left[2] > 80, "left of seam not blended: #{left.inspect}")
+    EngineTest.assert(right[0] > 80 && right[2] > 80, "right of seam not blended: #{right.inspect}")
+
+    # Self-blit across the seam without corrupting overlapping pixels.
+    dst.fill_rect(PAGE_LIMIT - 16, 0, 16, 16, GREEN)
+    dst.fill_rect(PAGE_LIMIT, 0, 16, 16, BLUE)
+    dst.blt(PAGE_LIMIT - 8, 0, dst, Rect.new(PAGE_LIMIT - 16, 0, 32, 16))
+    EngineTest.assert_pixel(dst, [PAGE_LIMIT - 8, 8], GREEN_PIXEL, 'self-blit green side')
+    EngineTest.assert_pixel(dst, [PAGE_LIMIT + 8, 8], BLUE_PIXEL, 'self-blit blue side')
+
+    # Horizontal flip via negative dest width across the seam.
+    EngineTest.bitmap(16, 8) do |strip|
+      strip.fill_rect(0, 0, 8, 8, GREEN)
+      strip.fill_rect(8, 0, 8, 8, BLUE)
+      dst.stretch_blt(Rect.new(PAGE_LIMIT + 8, 20, -16, 8), strip, strip.rect)
+    end
+    EngineTest.assert_pixel(dst, [PAGE_LIMIT - 4, 24], BLUE_PIXEL, 'flipped left of seam')
+    EngineTest.assert_pixel(dst, [PAGE_LIMIT + 4, 24], GREEN_PIXEL, 'flipped right of seam')
+
+    # Horizontal flip via negative source width across a paged source seam.
+    dst.fill_rect(PAGE_LIMIT - 16, 0, 16, 16, GREEN)
+    dst.fill_rect(PAGE_LIMIT, 0, 16, 16, BLUE)
+    EngineTest.bitmap(32, 16) do |flipped|
+      flipped.stretch_blt(flipped.rect, dst, Rect.new(PAGE_LIMIT + 16, 0, -32, 16))
+      EngineTest.assert_pixel(flipped, [4, 8], BLUE_PIXEL, 'neg-src-w flipped left')
+      EngineTest.assert_pixel(flipped, [24, 8], GREEN_PIXEL, 'neg-src-w flipped right')
+    end
+  end
+end
+
+check_paged('Sprite draws single-page, cross-page, mirrored, and bush_depth') do
+  EngineTest.bitmap(PAGE_LIMIT + 64, 64) do |sheet|
+    sheet.fill_rect(PAGE_LIMIT - 32, 0, 32, 64, RED)
+    sheet.fill_rect(PAGE_LIMIT, 0, 32, 64, BLUE)
+    sheet.fill_rect(PAGE_LIMIT + 32, 0, 32, 64, GREEN)
+
+    EngineTest.owning(Sprite.new) do |sprite|
+      sprite.bitmap = sheet
+      # 1. Single-page fast path on page 1.
+      sprite.src_rect.set(PAGE_LIMIT + 32, 0, 32, 32)
+      sprite.x = 16
+      sprite.y = 16
+      Graphics.update
+      EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+        EngineTest.assert_pixel(snap, [24, 24], GREEN_PIXEL, 'single-page tile on page 1')
+      end
+
+      # 2. Cross-page rect spanning pages 0 and 1.
+      sprite.src_rect.set(PAGE_LIMIT - 16, 0, 32, 32)
+      Graphics.update
+      EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+        EngineTest.assert_pixel(snap, [20, 24], RED_PIXEL, 'cross-page left half')
+        EngineTest.assert_pixel(snap, [40, 24], BLUE_PIXEL, 'cross-page right half')
+      end
+
+      # 3. Mirrored cross-page rect swaps left and right halves.
+      sprite.mirror = true
+      Graphics.update
+      EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+        EngineTest.assert_pixel(snap, [20, 24], BLUE_PIXEL, 'mirrored cross-page left half')
+        EngineTest.assert_pixel(snap, [40, 24], RED_PIXEL, 'mirrored cross-page right half')
+      end
+
+      # 4. Bush depth on page 1 dims the bottom half.
+      sprite.mirror = false
+      sprite.src_rect.set(PAGE_LIMIT + 32, 0, 32, 32)
+      sprite.bush_depth = 16
+      sprite.bush_opacity = 64
+      Graphics.update
+      EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+        top_px = EngineTest.pixel(snap, [24, 20])
+        bot_px = EngineTest.pixel(snap, [24, 42])
+        EngineTest.assert(top_px[1] > 200, "top of bush sprite not green: #{top_px.inspect}")
+        EngineTest.assert(bot_px[1] < 120, "bottom of bush sprite not dimmed: #{bot_px.inspect}")
+      end
+    end
+  end
+end
+
+check_paged('Plane scrolls across a page seam') do
+  EngineTest.bitmap(PAGE_LIMIT + 64, 64, RED) do |bitmap|
+    bitmap.fill_rect(PAGE_LIMIT, 0, 64, 64, BLUE)
+    EngineTest.owning(Plane.new) do |plane|
+      plane.bitmap = bitmap
+      plane.ox = PAGE_LIMIT - 32
+      Graphics.update
+      EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+        EngineTest.assert_pixel(snap, [16, 16], RED_PIXEL, 'plane left of seam')
+        EngineTest.assert_pixel(snap, [48, 16], BLUE_PIXEL, 'plane right of seam')
+      end
+
+      # Negative zoom flips the paged plane horizontally across the seam.
+      plane.zoom_x = -1.0
+      plane.ox = 32
+      Graphics.update
+      EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+        EngineTest.assert_pixel(snap, [16, 16], BLUE_PIXEL, 'neg-zoom plane page 1')
+        EngineTest.assert_pixel(snap, [48, 16], RED_PIXEL, 'neg-zoom plane page 0')
+      end
+    end
+  end
+end
+
+check_paged('Sprite maps full-bitmap pattern coords and paged pattern pages') do
+  EngineTest.bitmap(PAGE_LIMIT + 64, 32, WHITE) do |sheet|
+    EngineTest.bitmap(64, 32) do |pat|
+      pat.fill_rect(0, 0, 32, 32, RED)
+      pat.fill_rect(32, 0, 32, 32, BLUE)
+      EngineTest.owning(Sprite.new) do |sprite|
+        sprite.bitmap = sheet
+        sprite.pattern = pat
+        sprite.pattern_tile = false
+        sprite.pattern_opacity = 255
+        sprite.src_rect.set(PAGE_LIMIT + 16, 0, 32, 32)
+        sprite.x = 16
+        sprite.y = 16
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [32, 32], BLUE_PIXEL, 'non-tiled pattern on page 1')
+        end
+      end
+    end
+  end
+
+  EngineTest.bitmap(64, 32, WHITE) do |base|
+    EngineTest.bitmap(PAGE_LIMIT * 2, 32, RED) do |paged_pat|
+      paged_pat.fill_rect(PAGE_LIMIT, 0, PAGE_LIMIT, 32, GREEN)
+      EngineTest.owning(Sprite.new) do |sprite|
+        sprite.bitmap = base
+        sprite.pattern = paged_pat
+        sprite.pattern_tile = false
+        sprite.pattern_opacity = 255
+        sprite.x = 16
+        sprite.y = 16
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [24, 32], RED_PIXEL, 'paged pattern page 0')
+          EngineTest.assert_pixel(snap, [64, 32], GREEN_PIXEL, 'paged pattern page 1')
+        end
+      end
+    end
+  end
+end
+
+check_paged('Sprite, Plane, and Window render a paged hires backing on a lores bitmap') do
+  lores_w = (PAGE_LIMIT / 2) + 32
+  hires_w = lores_w * 2
+  EngineTest.bitmap(lores_w, 32, RED) do |lores|
+    EngineTest.bitmap(hires_w, 64, RED) do |hires|
+      hires.fill_rect(PAGE_LIMIT, 0, hires_w - PAGE_LIMIT, 64, BLUE)
+      lores.hires = hires
+
+      EngineTest.owning(Sprite.new) do |sprite|
+        sprite.bitmap = lores
+        sprite.src_rect.set((PAGE_LIMIT / 2) - 16, 0, 32, 32)
+        sprite.x = 16
+        sprite.y = 16
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [20, 32], RED_PIXEL, 'hires paged sprite left')
+          EngineTest.assert_pixel(snap, [40, 32], BLUE_PIXEL, 'hires paged sprite right')
+        end
+      end
+
+      EngineTest.owning(Plane.new) do |plane|
+        plane.bitmap = lores
+        plane.ox = (PAGE_LIMIT / 2) - 16
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [8, 16], RED_PIXEL, 'hires paged plane left')
+          EngineTest.assert_pixel(snap, [24, 16], BLUE_PIXEL, 'hires paged plane right')
+        end
+      end
+
+      EngineTest.owning(Window.new) do |window|
+        window.x = 0
+        window.y = 0
+        window.width = 96
+        window.height = 64
+        window.contents = lores
+        window.ox = (PAGE_LIMIT / 2) - 16
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [16 + 8, 16 + 16], RED_PIXEL, 'hires paged window left')
+          EngineTest.assert_pixel(snap, [16 + 24, 16 + 16], BLUE_PIXEL, 'hires paged window right')
+        end
+      end
+    end
+  end
+  GC.start
+end
+
+check_paged('replacing Bitmap#hires refreshes Sprite pages and clears TexPool aliases') do
+  EngineTest.bitmap(64, 32, RED) do |lores|
+    EngineTest.bitmap((PAGE_LIMIT * 2) + 512, 32, RED) do |hires3|
+      hires3.fill_rect(PAGE_LIMIT * 2, 0, 512, 32, BLUE)
+      lores.hires = hires3
+      EngineTest.owning(Sprite.new) do |sprite|
+        sprite.bitmap = lores
+        sprite.src_rect.set(60, 0, 4, 32)
+        sprite.x = 16
+        sprite.y = 16
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [18, 24], BLUE_PIXEL, '3-page hires sprite page 2')
+        end
+
+        EngineTest.bitmap(PAGE_LIMIT + 64, 32, GREEN) do |hires2|
+          lores.hires = hires2
+          Graphics.update
+          EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+            EngineTest.assert_pixel(snap, [18, 24], GREEN_PIXEL, 'replaced 2-page hires sprite')
+          end
+        end
+      end
+    end
+  end
+
+  EngineTest.bitmap(48, 48, RED) do |lores|
+    EngineTest.bitmap(96, 96, BLUE) do |hires|
+      lores.hires = hires
+    end
+  end
+  GC.start
+
+  EngineTest.bitmap(48, 48, GREEN) do |reused|
+    EngineTest.bitmap(48, 48) do |dst|
+      dst.blt(0, 0, reused, reused.rect)
+      EngineTest.assert_pixel(dst, [24, 24], GREEN_PIXEL, 'reused TexPool bitmap clears selfHires')
+    end
+  end
+end
+
+check_paged('Window draws paged contents scrolled across a page seam') do
+  EngineTest.bitmap(PAGE_LIMIT + 64, 64, RED) do |contents|
+    contents.fill_rect(PAGE_LIMIT, 0, 64, 64, BLUE)
+    EngineTest.owning(Window.new) do |window|
+      window.x = 0
+      window.y = 0
+      window.width = 128
+      window.height = 96
+      window.contents = contents
+      window.ox = PAGE_LIMIT - 32
+      Graphics.update
+      EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+        EngineTest.assert_pixel(snap, [16 + 16, 16 + 16], RED_PIXEL, 'window contents left of seam')
+        EngineTest.assert_pixel(snap, [16 + 48, 16 + 16], BLUE_PIXEL, 'window contents right of seam')
+      end
+    end
+  end
+end
+
+check_paged('Tilemap draws tiles from pages 0 and 1 of a tall paged tileset') do
+  tileset_h = PAGE_LIMIT + 128
+  EngineTest.bitmap(256, tileset_h) do |tileset|
+    # Tile 384 is at (0, 0) on page 0.
+    tileset.fill_rect(0, 0, 32, 32, RED)
+    # First tile row on page 1: row = PAGE_LIMIT / 32, tile id = 384 + row * 8.
+    page1_row = PAGE_LIMIT / 32
+    tileset.fill_rect(0, page1_row * 32, 32, 32, GREEN)
+
+    EngineTest.owning(Tilemap.new) do |tilemap|
+      tilemap.tileset = tileset
+      map_data = Table.new(4, 4, 3)
+      map_data[0, 0, 0] = 384
+      map_data[1, 0, 0] = 384 + (page1_row * 8)
+      tilemap.map_data = map_data
+      tilemap.priorities = Table.new(384 + ((page1_row + 4) * 8))
+      Graphics.update
+      EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+        EngineTest.assert_pixel(snap, [16, 16], RED_PIXEL, 'tile from page 0')
+        EngineTest.assert_pixel(snap, [48, 16], GREEN_PIXEL, 'tile from page 1')
+      end
+    end
+  end
+end
+
+check_paged('Tilemap draws directly from pages when tileset exceeds atlas capacity') do
+  tileset_h = PAGE_LIMIT <= 4096 ? ((PAGE_LIMIT * PAGE_LIMIT) / 256) + 256 : PAGE_LIMIT + 128
+  EngineTest.bitmap(256, tileset_h) do |tileset|
+    last_row = (tileset_h / 32) - 1
+    tileset.fill_rect(0, 0, 32, 32, RED)
+    tileset.fill_rect(0, 30 * 32, 32, 32, RED)
+    tileset.fill_rect(0, last_row * 32, 32, 32, BLUE)
+    tileset.fill_rect(32, last_row * 32, 32, 32, GREEN)
+
+    EngineTest.owning(Tilemap.new) do |tilemap|
+      tilemap.tileset = tileset
+      high_y_tile = 384 + (30 * 8)
+      ground_far = 384 + (last_row * 8)
+      zlayer_far = ground_far + 1
+      map_data = Table.new(4, 4, 3)
+      map_data[0, 0, 0] = 384
+      map_data[1, 0, 0] = ground_far
+      map_data[2, 0, 0] = zlayer_far
+      map_data[3, 0, 0] = high_y_tile
+      tilemap.map_data = map_data
+      priorities = Table.new(zlayer_far + 8)
+      priorities[zlayer_far] = 1
+      tilemap.priorities = priorities
+      Graphics.update
+      EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+        EngineTest.assert_pixel(snap, [16, 16], RED_PIXEL, 'direct page 0 tile')
+        EngineTest.assert_pixel(snap, [48, 16], BLUE_PIXEL, 'direct far-page ground tile')
+        EngineTest.assert_pixel(snap, [80, 16], GREEN_PIXEL, 'direct far-page zlayer tile')
+      end
+
+      tilemap.ox = 16
+      tilemap.tone = Tone.new(0, 255, 0, 0)
+      Graphics.update
+      EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+        EngineTest.assert_pixel(snap, [96, 16], [255, 255, 0, 255], 'direct effect tile at y >= 928')
+      end
+
+      EngineTest.bitmap(64, 32, GREEN) do |pbm|
+        pbm.fill_rect(32, 0, 32, 32, BLUE)
+        EngineTest.owning(Plane.new) do |plane|
+          plane.bitmap = pbm
+          plane.z = 200
+          plane.tone = Tone.new(1, 0, 0, 0)
+          Graphics.update
+          EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+            EngineTest.assert_pixel(snap, [24, 16], [1, 255, 0, 255], 'plane not shifted by tilemap')
+          end
+        end
+      end
+    end
+  end
+end
+
+check_paged('Window renders paged hires windowskin across pages') do
+  hires_w = PAGE_LIMIT * 3
+  EngineTest.bitmap(192, 128) do |skin|
+    skin.fill_rect(0, 0, 192, 128, BLUE)
+    EngineTest.bitmap(hires_w, 128) do |hires|
+      hires.fill_rect(0, 0, PAGE_LIMIT, 128, RED)
+      hires.fill_rect(PAGE_LIMIT, 0, PAGE_LIMIT, 128, GREEN)
+      hires.fill_rect(PAGE_LIMIT * 2, 0, PAGE_LIMIT, 128, BLUE)
+      skin.hires = hires
+
+      EngineTest.owning(Window.new) do |win|
+        win.windowskin = skin
+        win.x = 0
+        win.y = 0
+        win.width = 261
+        win.height = 128
+        win.opacity = 255
+        win.back_opacity = 255
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [64, 64], RED_PIXEL, 'hires skin bg on page 0')
+          EngineTest.assert_pixel(snap, [196, 64], GREEN_PIXEL, 'hires skin bg on page 1')
+          EngineTest.assert_pixel(snap, [4, 4], BLUE_PIXEL, 'hires skin border on page 2')
+          seam_px = EngineTest.pixel(snap, [130, 64])
+          EngineTest.assert(
+            seam_px[0].between?(90, 165) && seam_px[1].between?(90, 165),
+            "hires skin bg blends across page seam: #{seam_px.inspect}"
+          )
+        end
+
+        win.opacity = 200
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          seam_px = EngineTest.pixel(snap, [130, 64])
+          EngineTest.assert(
+            seam_px[0].between?(70, 140) && seam_px[1].between?(70, 140),
+            "hires skin baseTex blends across page seam: #{seam_px.inspect}"
+          )
+        end
+      end
+    end
+  end
+end
+
+check_paged('Tilemap animates paged autotile beyond eight frames') do
+  far_frame = (PAGE_LIMIT / 96) + 2
+  at_w = (far_frame + 2) * 96
+  EngineTest.bitmap(256, 32) do |tileset|
+    EngineTest.bitmap(at_w, 128) do |autotile|
+      autotile.fill_rect(0, 0, 96, 128, RED)
+      autotile.fill_rect(far_frame * 96, 0, 96, 128, GREEN)
+
+      EngineTest.owning(Tilemap.new) do |tilemap|
+        tilemap.tileset = tileset
+        tilemap.autotiles[0] = autotile
+        map_data = Table.new(4, 4, 3)
+        map_data[0, 0, 0] = 48
+        tilemap.map_data = map_data
+        tilemap.priorities = Table.new(392)
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [16, 16], RED_PIXEL, 'paged autotile frame 0')
+        end
+
+        (far_frame * 15).times { tilemap.update }
+        Graphics.update
+        EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+          EngineTest.assert_pixel(snap, [16, 16], GREEN_PIXEL, 'paged autotile far frame on page 1')
+        end
+      end
+    end
+  end
+end
+
+check_paged('bitmap past real_max_size renders without mega?') do
+  tall_h = Bitmap.real_max_size + 64
+  EngineTest.bitmap(32, tall_h) do |bitmap|
+    EngineTest.assert_equal(false, bitmap.mega?, 'mega? past real_max_size')
+    bitmap.fill_rect(0, tall_h - 32, 32, 32, GREEN)
+    EngineTest.assert_pixel(bitmap, [16, tall_h - 16], GREEN_PIXEL, 'pixel past real_max_size')
+  end
+end
+
+EngineTest.suite('mega-bitmap', (KINDS.size * CASES.size) + PAGED_CASES.size)
+EngineTest.pending_allowed = false
 
 KINDS.each do |kind|
   EngineTest.info("#{kind.label}_size", "#{kind.width}x#{kind.height}")
-  # An ordinary bitmap must support every operation here, so a "not
-  # supported" error on that kind is a defect and reports FAIL. Only
-  # the mega surface is allowed to report PEND.
-  EngineTest.pending_allowed = kind.mega
   CASES.each do |name, body|
     EngineTest.test("#{kind.label}: #{name}") { body.call(kind) }
   end
+end
+
+PAGED_CASES.each do |name, body|
+  EngineTest.test("paged seam: #{name}", &body)
 end
 
 EngineTest.finish

@@ -121,6 +121,8 @@ TEXFBO TexPool::request(int width, int height)
 		p->memSize -= byteCount(size);
 		--p->objCount;
 
+		cnode.obj.selfHires = nullptr;
+
 //		Debug() << "TexPool: <?+> (" << width << height << ")";
 
 		return cnode.obj;
@@ -144,6 +146,8 @@ TEXFBO TexPool::request(int width, int height)
 
 void TexPool::release(TEXFBO &obj)
 {
+	obj.selfHires = nullptr;
+
 	if (obj.tex == TEX::ID(0) || obj.fbo == FBO::ID(0))
 	{
 		TEXFBO::fini(obj);

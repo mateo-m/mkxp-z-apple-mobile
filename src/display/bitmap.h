@@ -22,6 +22,7 @@
 #ifndef BITMAP_H
 #define BITMAP_H
 
+#include "bitmap-pages.h"
 #include "disposable.h"
 #include "etc-internal.h"
 #include "etc.h"
@@ -140,6 +141,14 @@ public:
 
 	/* <internal> */
 	TEXFBO &getGLTypes() const;
+	bool isPaged() const;
+	const BitmapPageGrid &pageGrid() const;
+	TEXFBO &pageAt(int index) const;
+	void bindPageTex(int pageIndex, ShaderBase &shader) const;
+	void copyPagedRectToFBO(TEXFBO &dst, int srcX, int srcY, int srcW, int srcH) const;
+	void drawPagedQuad(ShaderBase &shader, const Vec2i &translation,
+	                   const FloatRect &srcRect, const FloatRect &dstRect,
+	                   const Vec4 &color, bool smooth) const;
     SDL_Surface *surface() const;
 	SDL_Surface *megaSurface() const;
 	void ensureNonMega() const;
@@ -175,12 +184,6 @@ public:
 	 * texture size uniform in shader */
 	void bindTex(ShaderBase &shader, bool substituteLoresSize = true);
 
-	/* For mega surface bitmaps: extracts the given rect from
-	 * the CPU-side surface, uploads to a temp GL texture, binds
-	 * it, and sets the shader's texSize to the rect dimensions.
-	 * Returns false if this bitmap is not a mega surface. */
-	bool bindTexMega(ShaderBase &shader, const IntRect &srcRect);
-
 	/* Adds 'rect' to tainted area */
 	void taintArea(const IntRect &rect);
 
@@ -207,7 +210,7 @@ private:
 	sigslot::connection loresDispCon;
 	const char *klassName() const { return "bitmap"; }
 
-	BitmapPrivate *p;
+	BitmapPrivate *p = nullptr;
 
 	void loresDisposal();
 };

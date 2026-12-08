@@ -274,7 +274,6 @@ void loadEnginePostloadsBeforeMain() {
         "rgss_plugin_stubs",
         "pokemon_input",
         "pokemon_online_stubs",
-        "pokemon_tilemap_fix",
         "pokemon_graphics_compat",
         "pokemon_delta_compat",
         "essentials_using_compat",

@@ -53,6 +53,7 @@
 
 #include <math.h>
 #include <algorithm>
+#include <functional>
 
 extern "C" {
 #include "libnsgif/libnsgif.h"
@@ -80,6 +81,11 @@ throw Exception(Exception::MKXPError, \
 }
 
 #define OUTLINE_SIZE 1
+
+static int effectivePageLimit()
+{
+    return std::max(1, std::min(glState.caps.maxTexSize, glState.caps.realMaxTexSize));
+}
 
 /* Normalize (= ensure width and
  * height are positive) */
@@ -215,13 +221,16 @@ struct BitmapPrivate
     sigslot::connection prepareCon;
     
     TEXFBO gl;
+
+    /* GPU page grid used when width or height exceeds effectivePageLimit(). */
+    BitmapPageGrid pageGrid;
+    std::vector<TEXFBO> pages;
     
     Font *font;
     
-    /* "Mega surfaces" are a hack to allow Tilesets to be used
-     * whose Bitmaps don't fit into a regular texture. They're
-     * kept in RAM and will throw an error if they're used in
-     * any context other than as Tilesets */
+    /* Transient CPU surface used only when forceMega is set (currently
+     * drawText's temporary text bitmap). Oversized user bitmaps live on
+     * the GPU in `pages` instead. */
     SDL_Surface *megaSurface;
     
     /* A cached version of the bitmap in client memory, for
@@ -232,11 +241,9 @@ struct BitmapPrivate
     
     /* The 'tainted' area describes which parts of the
      * bitmap are not cleared, ie. don't have 0 opacity.
-     * If we're blitting / drawing text to a cleared part
-     * with full opacity, we can disregard any old contents
-     * in the texture and blit to it directly, saving
-     * ourselves the expensive blending calculation */
-    pixman_region16_t tainted;
+     * Uses 32-bit coordinates so tall paged bitmaps (> 32767 px)
+     * never overflow int16_t. */
+    pixman_region32_t tainted;
 
     /* A text draw onto drawn pixels costs two render passes. ANGLE on Metal
      * ends a command buffer after each 16 passes, and the thread then waits
@@ -272,14 +279,125 @@ struct BitmapPrivate
         prepareCon = shState->prepareDraw.connect(&BitmapPrivate::prepare, this);
         
         font = &shState->defaultFont();
-        pixman_region_init(&tainted);
+        pixman_region32_init(&tainted);
     }
     
     ~BitmapPrivate()
     {
         prepareCon.disconnect();
         SDL_FreeFormat(format);
-        pixman_region_fini(&tainted);
+        pixman_region32_fini(&tainted);
+    }
+
+    bool isPaged() const
+    {
+        return !pages.empty();
+    }
+
+    int totalWidth() const
+    {
+        if (megaSurface)
+            return megaSurface->w;
+        if (isPaged())
+            return pageGrid.totalW;
+        if (animation.enabled)
+            return animation.width;
+        return gl.width;
+    }
+
+    int totalHeight() const
+    {
+        if (megaSurface)
+            return megaSurface->h;
+        if (isPaged())
+            return pageGrid.totalH;
+        if (animation.enabled)
+            return animation.height;
+        return gl.height;
+    }
+
+    void allocPages(int w, int h)
+    {
+        pageGrid = BitmapPageGrid::build(w, h, effectivePageLimit());
+        pages.reserve(pageGrid.pageCount());
+        try {
+            for (int i = 0; i < pageGrid.pageCount(); ++i)
+            {
+                BitmapPageRect b = pageGrid.pageBounds(i);
+                pages.push_back(shState->texPool().request(b.w, b.h));
+            }
+        } catch (...) {
+            releasePages();
+            throw;
+        }
+    }
+
+    void releasePages()
+    {
+        for (TEXFBO &pg : pages)
+            shState->texPool().release(pg);
+        pages.clear();
+        pageGrid = BitmapPageGrid();
+    }
+
+    void uploadSurfaceToPages(SDL_Surface *surf)
+    {
+        for (int i = 0; i < pageGrid.pageCount(); ++i)
+        {
+            BitmapPageRect b = pageGrid.pageBounds(i);
+            TEX::bind(pages[i].tex);
+            if (pageGrid.cols == 1 && surf->pitch == b.w * 4)
+            {
+                const uint8_t *src = (const uint8_t *)surf->pixels + (size_t)b.y * surf->pitch;
+                TEX::uploadImage(b.w, b.h, src, GL_RGBA);
+            }
+            else if (::gl.unpack_subimage && surf->pitch == surf->w * 4)
+            {
+                ::gl.PixelStorei(GL_UNPACK_ROW_LENGTH, surf->w);
+                ::gl.PixelStorei(GL_UNPACK_SKIP_PIXELS, b.x);
+                ::gl.PixelStorei(GL_UNPACK_SKIP_ROWS, b.y);
+                TEX::uploadSubImage(0, 0, b.w, b.h, surf->pixels, GL_RGBA);
+                GLMeta::subRectImageEnd();
+            }
+            else
+            {
+                std::vector<uint8_t> tmp((size_t)b.w * b.h * 4);
+                for (int r = 0; r < b.h; ++r)
+                {
+                    const uint8_t *srcRow = (const uint8_t *)surf->pixels
+                        + (size_t)(b.y + r) * surf->pitch + (size_t)b.x * 4;
+                    memcpy(tmp.data() + (size_t)r * b.w * 4, srcRow, (size_t)b.w * 4);
+                }
+                TEX::uploadImage(b.w, b.h, tmp.data(), GL_RGBA);
+            }
+        }
+    }
+
+    void readPagesToBuffer(uint8_t *dst, int dstPitch) const
+    {
+        for (int i = 0; i < pageGrid.pageCount(); ++i)
+        {
+            BitmapPageRect b = pageGrid.pageBounds(i);
+            FBO::bind(pages[i].fbo);
+            glState.viewport.pushSet(IntRect(0, 0, b.w, b.h));
+            if (pageGrid.cols == 1 && dstPitch == b.w * 4)
+            {
+                ::gl.ReadPixels(0, 0, b.w, b.h, GL_RGBA, GL_UNSIGNED_BYTE,
+                                dst + (size_t)b.y * dstPitch);
+            }
+            else
+            {
+                std::vector<uint8_t> tmp((size_t)b.w * b.h * 4);
+                ::gl.ReadPixels(0, 0, b.w, b.h, GL_RGBA, GL_UNSIGNED_BYTE, tmp.data());
+                for (int r = 0; r < b.h; ++r)
+                {
+                    memcpy(dst + (size_t)(b.y + r) * dstPitch + (size_t)b.x * 4,
+                           tmp.data() + (size_t)r * b.w * 4,
+                           (size_t)b.w * 4);
+                }
+            }
+            glState.viewport.pop();
+        }
     }
     
     TEXFBO &getGLTypes() {
@@ -295,21 +413,21 @@ struct BitmapPrivate
     
     void allocSurface()
     {
-        surface = SDL_CreateRGBSurface(0, gl.width, gl.height, format->BitsPerPixel,
+        surface = SDL_CreateRGBSurface(0, totalWidth(), totalHeight(), format->BitsPerPixel,
                                        format->Rmask, format->Gmask,
                                        format->Bmask, format->Amask);
     }
     
     void clearTaintedArea()
     {
-        pixman_region_fini(&tainted);
-        pixman_region_init(&tainted);
+        pixman_region32_fini(&tainted);
+        pixman_region32_init(&tainted);
     }
     
     void addTaintedArea(const IntRect &rect)
     {
         IntRect norm = normalizedRect(rect);
-        pixman_region_union_rect
+        pixman_region32_union_rect
         (&tainted, &tainted, norm.x, norm.y, norm.w, norm.h);
     }
     
@@ -318,24 +436,26 @@ struct BitmapPrivate
         if (!touchesTaintedArea(rect))
             return;
         
-        pixman_region16_t m_reg;
-        pixman_region_init_rect(&m_reg, rect.x, rect.y, rect.w, rect.h);
+        IntRect norm = normalizedRect(rect);
+        pixman_region32_t m_reg;
+        pixman_region32_init_rect(&m_reg, norm.x, norm.y, norm.w, norm.h);
         
-        pixman_region_subtract(&tainted, &m_reg, &tainted);
+        pixman_region32_subtract(&tainted, &tainted, &m_reg);
         
-        pixman_region_fini(&m_reg);
+        pixman_region32_fini(&m_reg);
     }
     
     bool touchesTaintedArea(const IntRect &rect)
     {
-        pixman_box16_t box;
-        box.x1 = rect.x;
-        box.y1 = rect.y;
-        box.x2 = rect.x + rect.w;
-        box.y2 = rect.y + rect.h;
+        IntRect norm = normalizedRect(rect);
+        pixman_box32_t box;
+        box.x1 = norm.x;
+        box.y1 = norm.y;
+        box.x2 = norm.x + norm.w;
+        box.y2 = norm.y + norm.h;
         
         pixman_region_overlap_t result =
-        pixman_region_contains_rectangle(&tainted, &box);
+        pixman_region32_contains_rectangle(&tainted, &box);
         
         return result != PIXMAN_REGION_OUT;
     }
@@ -344,6 +464,11 @@ struct BitmapPrivate
     {
         if (selfHires) {
             selfHires->bindTex(shader, substituteLoresSize);
+            return;
+        }
+
+        if (isPaged()) {
+            bindPageTex(0, shader);
             return;
         }
 
@@ -364,6 +489,13 @@ struct BitmapPrivate
         else {
             shader.setTexSize(Vec2i(gl.width, gl.height));
         }
+    }
+
+    void bindPageTex(int pageIndex, ShaderBase &shader) const
+    {
+        const TEXFBO &pg = pages[pageIndex];
+        TEX::bind(pg.tex);
+        shader.setTexSize(Vec2i(pg.width, pg.height));
     }
     
     void bindFBO()
@@ -392,10 +524,28 @@ struct BitmapPrivate
     void fillRect(const IntRect &rect,
                   const Vec4 &color)
     {
+        IntRect norm = normalizedRect(rect);
+        if (isPaged())
+        {
+            glState.scissorTest.pushSet(true);
+            glState.scissorBox.push();
+            glState.clearColor.pushSet(color);
+            pageGrid.forEachSlice(norm.x, norm.y, norm.w, norm.h, [&](const BitmapPageSlice &s) {
+                FBO::bind(pages[s.pageIndex].fbo);
+                glState.scissorBox.set(IntRect(s.localRect.x, s.localRect.y,
+                                               s.localRect.w, s.localRect.h));
+                FBO::clear();
+            });
+            glState.clearColor.pop();
+            glState.scissorBox.pop();
+            glState.scissorTest.pop();
+            return;
+        }
+
         bindFBO();
         
         glState.scissorTest.pushSet(true);
-        glState.scissorBox.pushSet(normalizedRect(rect));
+        glState.scissorBox.pushSet(norm);
         glState.clearColor.pushSet(color);
         
         FBO::clear();
@@ -532,7 +682,6 @@ Bitmap::Bitmap(const char *filename)
         std::string hiresFilename = hiresPrefix + filenameStd;
         try {
             hiresBitmap = new Bitmap(hiresFilename.c_str());
-            hiresBitmap->setLores(this);
         }
         catch (const Exception &e)
         {
@@ -560,12 +709,13 @@ Bitmap::Bitmap(const char *filename)
     }
     
     if (handler.gif) {
-        if (handler.gif->width >= (uint32_t)glState.caps.maxTexSize || handler.gif->height > (uint32_t)glState.caps.maxTexSize)
+        const int gifMax = effectivePageLimit();
+        if (handler.gif->width >= (uint32_t)gifMax || handler.gif->height > (uint32_t)gifMax)
         {
             if (hiresBitmap)
                 delete hiresBitmap;
-            throw new Exception(Exception::MKXPError, "Animation too large (%ix%i, max %ix%i)",
-                                handler.gif->width, handler.gif->height, glState.caps.maxTexSize, glState.caps.maxTexSize);
+            throw Exception(Exception::MKXPError, "Animation too large (%ix%i, max %ix%i)",
+                            handler.gif->width, handler.gif->height, gifMax, gifMax);
         }
         
         p = new BitmapPrivate(this);
@@ -598,7 +748,9 @@ Bitmap::Bitmap(const char *filename)
             
             p->gl = texfbo;
             if (p->selfHires != nullptr) {
-                p->gl.selfHires = &p->selfHires->getGLTypes();
+                p->selfHires->setLores(this);
+                if (!p->selfHires->isPaged())
+                    p->gl.selfHires = &p->selfHires->getGLTypes();
             }
             p->addTaintedArea(rect());
             return;
@@ -658,6 +810,8 @@ Bitmap::Bitmap(const char *filename)
         gif_finalise(handler.gif);
         delete handler.gif;
         delete handler.gif_data;
+        if (p->selfHires != nullptr)
+            p->selfHires->setLores(this);
         p->addTaintedArea(rect());
         return;
     }
@@ -671,26 +825,18 @@ Bitmap::Bitmap(int width, int height, bool isHires)
 {
     if (width <= 0 || height <= 0)
         throw Exception(Exception::RGSSError, "failed to create bitmap");
-    
-    /* If either dimension exceeds the real GPU texture limit,
-     * create as a mega surface (CPU-side SDL_Surface).  This lets
-     * oversized bitmaps (animated sprite sheets, tileset work
-     * buffers, etc.) work without corrupting GL state. */
-    if (width > glState.caps.maxTexSize || height > glState.caps.maxTexSize)
+
+    const int pageLimit = effectivePageLimit();
+    if (width > pageLimit || height > pageLimit)
     {
         p = new BitmapPrivate(this);
-        p->megaSurface = SDL_CreateRGBSurface(
-            0, width, height,
-            p->format->BitsPerPixel,
-            p->format->Rmask, p->format->Gmask,
-            p->format->Bmask, p->format->Amask);
-        if (!p->megaSurface)
-            throw Exception(Exception::SDLError,
-                "Error creating bitmap (%dx%d): %s",
-                width, height, SDL_GetError());
-        SDL_SetSurfaceBlendMode(p->megaSurface, SDL_BLENDMODE_NONE);
-        /* SDL_CreateRGBSurface zeros the pixel data, so the
-         * surface is already cleared — no need to call clear(). */
+        try {
+            p->allocPages(width, height);
+        } catch (...) {
+            delete p;
+            throw;
+        }
+        clear();
         return;
     }
 
@@ -702,7 +848,6 @@ Bitmap::Bitmap(int width, int height, bool isHires)
         int hiresWidth = (int)lround(scalingFactor * width);
         int hiresHeight = (int)lround(scalingFactor * height);
         hiresBitmap = new Bitmap(hiresWidth, hiresHeight, true);
-        hiresBitmap->setLores(this);
     }
 
     TEXFBO tex;
@@ -718,7 +863,9 @@ Bitmap::Bitmap(int width, int height, bool isHires)
     p->gl = tex;
     p->selfHires = hiresBitmap;
     if (p->selfHires != nullptr) {
-        p->gl.selfHires = &p->selfHires->getGLTypes();
+        p->selfHires->setLores(this);
+        if (!p->selfHires->isPaged())
+            p->gl.selfHires = &p->selfHires->getGLTypes();
     }
     
     clear();
@@ -726,23 +873,36 @@ Bitmap::Bitmap(int width, int height, bool isHires)
 
 Bitmap::Bitmap(void *pixeldata, int width, int height)
 {
+    if (width <= 0 || height <= 0)
+        throw Exception(Exception::RGSSError, "failed to create bitmap");
+
+    p = new BitmapPrivate(this);
     SDL_Surface *surface = SDL_CreateRGBSurface(0, width, height, p->format->BitsPerPixel,
                                                 p->format->Rmask,
                                                 p->format->Gmask,
                                                 p->format->Bmask,
                                                 p->format->Amask);
     
-    if (!surface)
+    if (!surface) {
+        delete p;
         throw Exception(Exception::SDLError, "Error creating Bitmap: %s",
                         SDL_GetError());
+    }
     
-    memcpy(surface->pixels, pixeldata, width*height*(p->format->BitsPerPixel/8));
-    
-    if (surface->w > glState.caps.maxTexSize || surface->h > glState.caps.maxTexSize)
+    memcpy(surface->pixels, pixeldata, (size_t)width * height * (p->format->BitsPerPixel / 8));
+
+    const int pageLimit = effectivePageLimit();
+    if (surface->w > pageLimit || surface->h > pageLimit)
     {
-        p = new BitmapPrivate(this);
-        p->megaSurface = surface;
-        SDL_SetSurfaceBlendMode(p->megaSurface, SDL_BLENDMODE_NONE);
+        try {
+            p->allocPages(surface->w, surface->h);
+        } catch (...) {
+            SDL_FreeSurface(surface);
+            delete p;
+            throw;
+        }
+        p->uploadSurfaceToPages(surface);
+        SDL_FreeSurface(surface);
     }
     else
     {
@@ -755,10 +915,10 @@ Bitmap::Bitmap(void *pixeldata, int width, int height)
         catch (const Exception &e)
         {
             SDL_FreeSurface(surface);
+            delete p;
             throw e;
         }
         
-        p = new BitmapPrivate(this);
         p->gl = tex;
         
         TEX::bind(p->gl.tex);
@@ -783,6 +943,26 @@ Bitmap::Bitmap(const Bitmap &other, int frame)
     }
 
     p = new BitmapPrivate(this);
+
+    if (other.isPaged()) {
+        try {
+            p->allocPages(other.width(), other.height());
+        } catch (...) {
+            delete p;
+            throw;
+        }
+        for (int i = 0; i < p->pageGrid.pageCount(); ++i)
+        {
+            BitmapPageRect b = p->pageGrid.pageBounds(i);
+            IntRect r(0, 0, b.w, b.h);
+            GLMeta::blitBegin(p->pages[i], false, SameScale);
+            GLMeta::blitSource(other.p->pages[i], SameScale);
+            GLMeta::blitRectangle(r, r);
+            GLMeta::blitEnd();
+        }
+        p->addTaintedArea(rect());
+        return;
+    }
     
     // TODO: Clean me up
     if (!other.isAnimated() || frame >= -1) {
@@ -843,21 +1023,25 @@ Bitmap::Bitmap(TEXFBO &other)
     if (other.selfHires != nullptr) {
         // Create a high-res version as well.
         hiresBitmap = new Bitmap(*other.selfHires);
-        hiresBitmap->setLores(this);
     }
 
-    p = new BitmapPrivate(this);
-    p->selfHires = hiresBitmap;
-
+    TEXFBO tex;
     try {
-        p->gl = shState->texPool().request(other.width, other.height);
+        tex = shState->texPool().request(other.width, other.height);
     } catch (const Exception &e) {
-        delete p;
+        if (hiresBitmap)
+            delete hiresBitmap;
         throw e;
     }
 
+    p = new BitmapPrivate(this);
+    p->gl = tex;
+    p->selfHires = hiresBitmap;
+
     if (p->selfHires != nullptr) {
-        p->gl.selfHires = &p->selfHires->getGLTypes();
+        p->selfHires->setLores(this);
+        if (!p->selfHires->isPaged())
+            p->gl.selfHires = &p->selfHires->getGLTypes();
     }
 
     // Skip blitting to lores texture, since only the hires one will be displayed.
@@ -878,7 +1062,6 @@ Bitmap::Bitmap(SDL_Surface *imgSurf, SDL_Surface *imgSurfHires, bool forceMega)
     if (imgSurfHires != nullptr) {
         // Create a high-res version as well.
         hiresBitmap = new Bitmap(imgSurfHires, nullptr);
-        hiresBitmap->setLores(this);
     }
 
     initFromSurface(imgSurf, hiresBitmap, forceMega);
@@ -893,22 +1076,36 @@ Bitmap::~Bitmap()
 
 void Bitmap::initFromSurface(SDL_Surface *imgSurf, Bitmap *hiresBitmap, bool forceMega)
 {
-    p->ensureFormat(imgSurf, SDL_PIXELFORMAT_ABGR8888);
-    
-    /* Use realMaxTexSize (true hardware limit) for the mega surface
-     * decision.  maxTexSize may be inflated on iOS to let the empty
-     * Bitmap(w,h) constructor succeed for animated-sprite work buffers,
-     * but file-loaded images must respect the real GPU limit — otherwise
-     * glTexImage2D produces a corrupt/black texture. */
-    const int hwMax = glState.caps.realMaxTexSize;
-    if (imgSurf->w > hwMax || imgSurf->h > hwMax || forceMega)
-    {
-        /* Mega surface */
+    BitmapPrivate::ensureFormat(imgSurf, SDL_PIXELFORMAT_ABGR8888);
 
+    const int pageLimit = effectivePageLimit();
+    if (forceMega)
+    {
+        /* Transient CPU surface (used only by drawText). */
         p = new BitmapPrivate(this);
         p->selfHires = hiresBitmap;
         p->megaSurface = imgSurf;
         SDL_SetSurfaceBlendMode(p->megaSurface, SDL_BLENDMODE_NONE);
+    }
+    else if (imgSurf->w > pageLimit || imgSurf->h > pageLimit)
+    {
+        /* Oversized image: split into GPU page textures and free CPU surface. */
+        p = new BitmapPrivate(this);
+        p->selfHires = hiresBitmap;
+        try
+        {
+            p->allocPages(imgSurf->w, imgSurf->h);
+        }
+        catch (...)
+        {
+            if (hiresBitmap)
+                delete hiresBitmap;
+            SDL_FreeSurface(imgSurf);
+            delete p;
+            throw;
+        }
+        p->uploadSurfaceToPages(imgSurf);
+        SDL_FreeSurface(imgSurf);
     }
     else
     {
@@ -930,7 +1127,7 @@ void Bitmap::initFromSurface(SDL_Surface *imgSurf, Bitmap *hiresBitmap, bool for
         p = new BitmapPrivate(this);
         p->selfHires = hiresBitmap;
         p->gl = tex;
-        if (p->selfHires != nullptr) {
+        if (p->selfHires != nullptr && !p->selfHires->isPaged()) {
             p->gl.selfHires = &p->selfHires->getGLTypes();
         }
         
@@ -940,35 +1137,22 @@ void Bitmap::initFromSurface(SDL_Surface *imgSurf, Bitmap *hiresBitmap, bool for
         SDL_FreeSurface(imgSurf);
     }
     
+    if (p->selfHires != nullptr)
+        p->selfHires->setLores(this);
+
     p->addTaintedArea(rect());
 }
 
 int Bitmap::width() const
 {
     guardDisposed();
-    
-    if (p->megaSurface) {
-        return p->megaSurface->w;
-    }
-    
-    if (p->animation.enabled) {
-        return p->animation.width;
-    }
-    
-    return p->gl.width;
+    return p->totalWidth();
 }
 
 int Bitmap::height() const
 {
     guardDisposed();
-    
-    if (p->megaSurface)
-        return p->megaSurface->h;
-    
-    if (p->animation.enabled)
-        return p->animation.height;
-    
-    return p->gl.height;
+    return p->totalHeight();
 }
 
 bool Bitmap::hasHires() const{
@@ -984,14 +1168,21 @@ void Bitmap::setHires(Bitmap *hires) {
     p->drawOwnHeldText();
 
     Debug() << "BUG: High-res Bitmap setHires not fully implemented, expect bugs";
-    hires->setLores(this);
+    if (p->selfHires && !p->selfHires->isDisposed())
+        p->selfHires->setLores(nullptr);
+    if (hires)
+        hires->setLores(this);
     p->selfHires = hires;
+    p->gl.selfHires = (hires && !hires->isPaged()) ? &hires->getGLTypes() : nullptr;
 }
 
 void Bitmap::setLores(Bitmap *lores) {
     guardDisposed();
 
+    loresDispCon.disconnect();
     p->selfLores = lores;
+    if (!lores)
+        return;
     loresDispCon = lores->wasDisposed.connect(&Bitmap::loresDisposal, this);
 
     if (p->font && p->font != &shState->defaultFont())
@@ -1128,7 +1319,7 @@ static inline void blendPixel(uint8_t *dest, const uint8_t *source)
 
 bool BitmapPrivate::holdText(const SDL_Surface *text, IntRect textRect, IntRect destRect)
 {
-    if (destRect.w <= 0 || destRect.h <= 0)
+    if (isPaged() || destRect.w <= 0 || destRect.h <= 0)
         return false;
     
     if (shrinkRects(textRect.x, textRect.w, text->w, destRect.x, destRect.w, gl.width) ||
@@ -1242,6 +1433,373 @@ void Bitmap::stretchBlt(IntRect destRect,
     stretchBlt(destRect, source, sourceRect, opacity, smooth, nullptr);
 }
 
+namespace {
+
+struct TexPoolGuard
+{
+    std::vector<TEXFBO> owned;
+    ~TexPoolGuard()
+    {
+        for (TEXFBO &t : owned)
+            shState->texPool().release(t);
+    }
+    TEXFBO &request(int w, int h)
+    {
+        owned.push_back(shState->texPool().request(w, h));
+        return owned.back();
+    }
+};
+
+static void blitOneTexSliceToDest(
+    BitmapPrivate *dstP,
+    const BitmapPageGrid &dstGrid,
+    TEXFBO &srcTex,
+    const FloatRect &srcLocal,
+    float dstX0, float dstY0, float dstW, float dstH,
+    const IntRect &dstNormClip,
+    int opacity,
+    bool smooth,
+    bool touchesTainted)
+{
+    int minX = std::max(dstNormClip.x, (int)floorf(std::min(dstX0, dstX0 + dstW)));
+    int maxX = std::min(dstNormClip.x + dstNormClip.w, (int)ceilf(std::max(dstX0, dstX0 + dstW)));
+    int minY = std::max(dstNormClip.y, (int)floorf(std::min(dstY0, dstY0 + dstH)));
+    int maxY = std::min(dstNormClip.y + dstNormClip.h, (int)ceilf(std::max(dstY0, dstY0 + dstH)));
+    if (maxX <= minX || maxY <= minY)
+        return;
+
+    const bool exact1to1 = (dstW == srcLocal.w && dstH == srcLocal.h &&
+                            dstX0 == floorf(dstX0) && dstY0 == floorf(dstY0) &&
+                            srcLocal.x == floorf(srcLocal.x) && srcLocal.y == floorf(srcLocal.y) &&
+                            srcLocal.w == floorf(srcLocal.w) && srcLocal.h == floorf(srcLocal.h));
+
+    dstGrid.forEachSlice(minX, minY, maxX - minX, maxY - minY, [&](const BitmapPageSlice &d) {
+        TEXFBO &dstPage = dstP->isPaged() ? dstP->pages[d.pageIndex] : dstP->getGLTypes();
+        IntRect dstBox(d.localRect.x, d.localRect.y, d.localRect.w, d.localRect.h);
+        FloatRect dstLocal(dstX0 - (float)d.pageBounds.x,
+                           dstY0 - (float)d.pageBounds.y,
+                           dstW, dstH);
+
+        if (opacity == 255 && !touchesTainted)
+        {
+            if (exact1to1)
+            {
+                IntRect srcSub((int)srcLocal.x + (d.globalRect.x - (int)dstX0),
+                               (int)srcLocal.y + (d.globalRect.y - (int)dstY0),
+                               d.globalRect.w,
+                               d.globalRect.h);
+                GLMeta::blitBegin(dstPage);
+                GLMeta::blitSource(srcTex);
+                GLMeta::blitRectangle(srcSub, dstBox, false);
+                GLMeta::blitEnd();
+            }
+            else
+            {
+                SimpleShader &shader = shState->shaders().simple;
+                shader.bind();
+                TEX::bind(srcTex.tex);
+                shader.setTexSize(Vec2i(srcTex.width, srcTex.height));
+                shader.setTranslation(Vec2i());
+
+                FBO::bind(dstPage.fbo);
+                glState.viewport.pushSet(IntRect(0, 0, dstPage.width, dstPage.height));
+                shader.applyViewportProj();
+                glState.scissorTest.pushSet(true);
+                glState.scissorBox.pushSet(dstBox);
+
+                if (smooth)
+                    TEX::setSmooth(true);
+
+                Quad &quad = shState->gpQuad();
+                quad.setTexPosRect(srcLocal, dstLocal);
+                dstP->blitQuad(quad);
+
+                if (smooth)
+                    TEX::setSmooth(false);
+
+                glState.scissorBox.pop();
+                glState.scissorTest.pop();
+                glState.viewport.pop();
+            }
+            return;
+        }
+
+        float normOpacity = (float)opacity / 255.0f;
+        TEXFBO &gpTex = shState->gpTexFBO(dstBox.w, dstBox.h);
+
+        GLMeta::blitBegin(gpTex, false, SameScale);
+        GLMeta::blitSource(dstPage, SameScale);
+        GLMeta::blitRectangle(dstBox, IntRect(0, 0, dstBox.w, dstBox.h));
+        GLMeta::blitEnd();
+
+        float srcTexW = (float)srcTex.width;
+        float srcTexH = (float)srcTex.height;
+        FloatRect bltSubRect(
+            (srcLocal.x - (dstLocal.x - (float)dstBox.x) * (srcLocal.w / dstLocal.w)) / srcTexW,
+            (srcLocal.y - (dstLocal.y - (float)dstBox.y) * (srcLocal.h / dstLocal.h)) / srcTexH,
+            (srcTexW / srcLocal.w) * (dstLocal.w / (float)gpTex.width),
+            (srcTexH / srcLocal.h) * (dstLocal.h / (float)gpTex.height));
+
+        BltShader &shader = shState->shaders().blt;
+        shader.bind();
+        TEX::bind(srcTex.tex);
+        shader.setTexSize(Vec2i(srcTex.width, srcTex.height));
+        shader.setSource();
+        shader.setDestination(gpTex.tex);
+        shader.setSubRect(bltSubRect);
+        shader.setOpacity(normOpacity);
+
+        Quad &quad = shState->gpQuad();
+        quad.setColor(Vec4(1, 1, 1, normOpacity));
+
+        FBO::bind(dstPage.fbo);
+        glState.viewport.pushSet(IntRect(0, 0, dstPage.width, dstPage.height));
+        shader.applyViewportProj();
+        glState.scissorTest.pushSet(true);
+        glState.scissorBox.pushSet(dstBox);
+
+        if (smooth)
+            TEX::setSmooth(true);
+
+        quad.setTexPosRect(srcLocal, dstLocal);
+        dstP->blitQuad(quad);
+
+        if (smooth)
+            TEX::setSmooth(false);
+
+        glState.scissorBox.pop();
+        glState.scissorTest.pop();
+        glState.viewport.pop();
+    });
+}
+
+static void stretchBltPaged(
+    BitmapPrivate *dstP,
+    const Bitmap &source,
+    const IntRect &destRect,
+    const IntRect &sourceRect,
+    int opacity,
+    bool smooth,
+    bool touchesTainted)
+{
+    IntRect srcR = sourceRect;
+    IntRect dstR = destRect;
+    if (srcR.w < 0)
+    {
+        srcR.x += srcR.w;
+        srcR.w = -srcR.w;
+        dstR.x += dstR.w;
+        dstR.w = -dstR.w;
+    }
+    if (srcR.h < 0)
+    {
+        srcR.y += srcR.h;
+        srcR.h = -srcR.h;
+        dstR.y += dstR.h;
+        dstR.h = -dstR.h;
+    }
+    if (srcR.w <= 0 || srcR.h <= 0 || dstR.w == 0 || dstR.h == 0)
+        return;
+
+    const BitmapPageGrid dstGrid = dstP->isPaged()
+        ? dstP->pageGrid
+        : BitmapPageGrid::build(dstP->totalWidth(), dstP->totalHeight(),
+                                std::max(dstP->totalWidth(), dstP->totalHeight()));
+    const IntRect dstNorm = normalizedRect(dstR);
+    const float scaleX = (float)dstR.w / (float)srcR.w;
+    const float scaleY = (float)dstR.h / (float)srcR.h;
+    const int pageLimit = effectivePageLimit();
+
+    SDL_Surface *srcSurf = source.megaSurface();
+    if (srcSurf)
+    {
+        BitmapPageGrid srcGrid = BitmapPageGrid::build(srcSurf->w, srcSurf->h, pageLimit);
+
+        auto uploadSurfChunk = [&](int ux, int uy, int uw, int uh, TEXFBO &chunkTex) {
+            TEX::bind(chunkTex.tex);
+            if (::gl.unpack_subimage && srcSurf->pitch == srcSurf->w * 4)
+            {
+                ::gl.PixelStorei(GL_UNPACK_ROW_LENGTH, srcSurf->w);
+                ::gl.PixelStorei(GL_UNPACK_SKIP_PIXELS, ux);
+                ::gl.PixelStorei(GL_UNPACK_SKIP_ROWS, uy);
+                TEX::uploadSubImage(0, 0, uw, uh, srcSurf->pixels, GL_RGBA);
+                GLMeta::subRectImageEnd();
+            }
+            else
+            {
+                std::vector<uint8_t> tmp((size_t)uw * uh * 4);
+                for (int r = 0; r < uh; ++r)
+                {
+                    const uint8_t *row = (const uint8_t *)srcSurf->pixels
+                        + (size_t)(uy + r) * srcSurf->pitch
+                        + (size_t)ux * 4;
+                    memcpy(tmp.data() + (size_t)r * uw * 4, row, (size_t)uw * 4);
+                }
+                TEX::uploadImage(uw, uh, tmp.data(), GL_RGBA);
+            }
+        };
+
+        std::function<void(int, int, int, int)> emitSurfSub = [&](int gx, int gy, int gw, int gh) {
+            const int padL = (smooth && gx > 0) ? 1 : 0;
+            const int padR = (smooth && gx + gw < srcSurf->w) ? 1 : 0;
+            const int padT = (smooth && gy > 0) ? 1 : 0;
+            const int padB = (smooth && gy + gh < srcSurf->h) ? 1 : 0;
+
+            if (gw + padL + padR > pageLimit && gw > 1)
+            {
+                int half = gw / 2;
+                emitSurfSub(gx, gy, half, gh);
+                emitSurfSub(gx + half, gy, gw - half, gh);
+                return;
+            }
+            if (gh + padT + padB > pageLimit && gh > 1)
+            {
+                int half = gh / 2;
+                emitSurfSub(gx, gy, gw, half);
+                emitSurfSub(gx, gy + half, gw, gh - half);
+                return;
+            }
+
+            TexPoolGuard poolGuard;
+            const int uw = gw + padL + padR;
+            const int uh = gh + padT + padB;
+            TEXFBO &chunkTex = poolGuard.request(uw, uh);
+            uploadSurfChunk(gx - padL, gy - padT, uw, uh, chunkTex);
+
+            float dstX0 = (float)dstR.x + (float)(gx - srcR.x) * scaleX;
+            float dstY0 = (float)dstR.y + (float)(gy - srcR.y) * scaleY;
+            float dstW = (float)gw * scaleX;
+            float dstH = (float)gh * scaleY;
+
+            blitOneTexSliceToDest(dstP, dstGrid, chunkTex,
+                                  FloatRect((float)padL, (float)padT, (float)gw, (float)gh),
+                                  dstX0, dstY0, dstW, dstH, dstNorm,
+                                  opacity, smooth, touchesTainted);
+        };
+
+        srcGrid.forEachSlice(srcR.x, srcR.y, srcR.w, srcR.h, [&](const BitmapPageSlice &s) {
+            emitSurfSub(s.globalRect.x, s.globalRect.y, s.globalRect.w, s.globalRect.h);
+        });
+        return;
+    }
+
+    const BitmapPageGrid srcGrid = source.isPaged()
+        ? source.pageGrid()
+        : BitmapPageGrid::build(source.width(), source.height(),
+                                std::max(source.width(), source.height()));
+
+    /* Snapshot intersecting source pages when blitting a bitmap onto itself so
+     * writes to destination pages never corrupt unread source pixels. When
+     * smooth filtering is active, expand by 1 texel so neighbor halo reads
+     * also sample the pre-blit snapshot. */
+    TexPoolGuard snapGuard;
+    std::vector<int> snapIndex;
+    const bool selfBlit = (&source == dstP->self);
+    if (selfBlit)
+    {
+        int snapX0 = smooth ? std::max(0, srcR.x - 1) : srcR.x;
+        int snapY0 = smooth ? std::max(0, srcR.y - 1) : srcR.y;
+        int snapX1 = smooth ? std::min(srcGrid.totalW, srcR.x + srcR.w + 1) : (srcR.x + srcR.w);
+        int snapY1 = smooth ? std::min(srcGrid.totalH, srcR.y + srcR.h + 1) : (srcR.y + srcR.h);
+
+        snapIndex.assign(srcGrid.pageCount(), -1);
+        srcGrid.forEachSlice(snapX0, snapY0, snapX1 - snapX0, snapY1 - snapY0, [&](const BitmapPageSlice &s) {
+            if (snapIndex[s.pageIndex] >= 0)
+                return;
+            TEXFBO &orig = source.isPaged() ? source.pageAt(s.pageIndex) : source.getGLTypes();
+            TEXFBO &copy = snapGuard.request(orig.width, orig.height);
+            IntRect full(0, 0, orig.width, orig.height);
+            GLMeta::blitBegin(copy, false, SameScale);
+            GLMeta::blitSource(orig, SameScale);
+            GLMeta::blitRectangle(full, full);
+            GLMeta::blitEnd();
+            snapIndex[s.pageIndex] = (int)snapGuard.owned.size() - 1;
+        });
+    }
+
+    auto getSrcPageTex = [&](int pageIndex) -> TEXFBO & {
+        if (selfBlit)
+            return snapGuard.owned[snapIndex[pageIndex]];
+        return source.isPaged() ? source.pageAt(pageIndex) : source.getGLTypes();
+    };
+
+    const int srcPageLimit = source.isPaged() ? srcGrid.pageMax : pageLimit;
+
+    srcGrid.forEachSlice(srcR.x, srcR.y, srcR.w, srcR.h, [&](const BitmapPageSlice &s) {
+        std::function<void(int, int, int, int)> emitGpuSub = [&](int gx, int gy, int gw, int gh) {
+            const bool touchesInternalPageEdge = smooth && source.isPaged() &&
+                ((gx > 0 && gx == s.pageBounds.x) ||
+                 (gx + gw < srcGrid.totalW && gx + gw == s.pageBounds.x + s.pageBounds.w) ||
+                 (gy > 0 && gy == s.pageBounds.y) ||
+                 (gy + gh < srcGrid.totalH && gy + gh == s.pageBounds.y + s.pageBounds.h));
+
+            float dstX0 = (float)dstR.x + (float)(gx - srcR.x) * scaleX;
+            float dstY0 = (float)dstR.y + (float)(gy - srcR.y) * scaleY;
+            float dstW = (float)gw * scaleX;
+            float dstH = (float)gh * scaleY;
+
+            if (!touchesInternalPageEdge)
+            {
+                TEXFBO &srcTex = getSrcPageTex(s.pageIndex);
+                blitOneTexSliceToDest(dstP, dstGrid, srcTex,
+                                      FloatRect((float)(gx - s.pageBounds.x),
+                                                (float)(gy - s.pageBounds.y),
+                                                (float)gw, (float)gh),
+                                      dstX0, dstY0, dstW, dstH, dstNorm,
+                                      opacity, smooth, touchesTainted);
+                return;
+            }
+
+            const int padL = (gx > 0) ? 1 : 0;
+            const int padR = (gx + gw < srcGrid.totalW) ? 1 : 0;
+            const int padT = (gy > 0) ? 1 : 0;
+            const int padB = (gy + gh < srcGrid.totalH) ? 1 : 0;
+
+            if (gw + padL + padR > srcPageLimit && gw > 1)
+            {
+                int half = gw / 2;
+                emitGpuSub(gx, gy, half, gh);
+                emitGpuSub(gx + half, gy, gw - half, gh);
+                return;
+            }
+            if (gh + padT + padB > srcPageLimit && gh > 1)
+            {
+                int half = gh / 2;
+                emitGpuSub(gx, gy, gw, half);
+                emitGpuSub(gx, gy + half, gw, gh - half);
+                return;
+            }
+
+            TexPoolGuard haloGuard;
+            const int hx0 = gx - padL;
+            const int hy0 = gy - padT;
+            const int hw = gw + padL + padR;
+            const int hh = gh + padT + padB;
+            TEXFBO &halo = haloGuard.request(hw, hh);
+
+            srcGrid.forEachSlice(hx0, hy0, hw, hh, [&](const BitmapPageSlice &piece) {
+                TEXFBO &pieceTex = getSrcPageTex(piece.pageIndex);
+                IntRect srcSub(piece.localRect.x, piece.localRect.y, piece.localRect.w, piece.localRect.h);
+                IntRect dstSub(piece.globalRect.x - hx0, piece.globalRect.y - hy0,
+                               piece.globalRect.w, piece.globalRect.h);
+                GLMeta::blitBegin(halo, false, SameScale);
+                GLMeta::blitSource(pieceTex, SameScale);
+                GLMeta::blitRectangle(srcSub, dstSub, false);
+                GLMeta::blitEnd();
+            });
+
+            blitOneTexSliceToDest(dstP, dstGrid, halo,
+                                  FloatRect((float)padL, (float)padT, (float)gw, (float)gh),
+                                  dstX0, dstY0, dstW, dstH, dstNorm,
+                                  opacity, smooth, touchesTainted);
+        };
+
+        emitGpuSub(s.globalRect.x, s.globalRect.y, s.globalRect.w, s.globalRect.h);
+    });
+}
+
+} // namespace
+
 /* With parts, the caller recorded each part as drawn area, and the blend
  * path draws only these parts of destRect */
 void Bitmap::stretchBlt(IntRect destRect,
@@ -1304,7 +1862,7 @@ void Bitmap::stretchBlt(IntRect destRect,
         }
         else
         {
-            /* Source is a GL texture — download it to a temp surface */
+            /* Source is a GL texture (or paged GPU bitmap) — download it to a temp surface */
             int sw = source.width();
             int sh = source.height();
             srcTmp = SDL_CreateRGBSurface(0, sw, sh,
@@ -1312,11 +1870,18 @@ void Bitmap::stretchBlt(IntRect destRect,
                 p->format->Rmask, p->format->Gmask,
                 p->format->Bmask, p->format->Amask);
             if (!srcTmp) return;
-            
-            FBO::bind(source.getGLTypes().fbo);
-            glState.viewport.pushSet(IntRect(0, 0, sw, sh));
-            gl.ReadPixels(0, 0, sw, sh, GL_RGBA, GL_UNSIGNED_BYTE, srcTmp->pixels);
-            glState.viewport.pop();
+
+            if (source.isPaged())
+            {
+                source.p->readPagesToBuffer((uint8_t *)srcTmp->pixels, srcTmp->pitch);
+            }
+            else
+            {
+                FBO::bind(source.getGLTypes().fbo);
+                glState.viewport.pushSet(IntRect(0, 0, sw, sh));
+                gl.ReadPixels(0, 0, sw, sh, GL_RGBA, GL_UNSIGNED_BYTE, srcTmp->pixels);
+                glState.viewport.pop();
+            }
             srcSurfM = srcTmp;
         }
         
@@ -1342,15 +1907,25 @@ void Bitmap::stretchBlt(IntRect destRect,
         return;
     }
     
-    SDL_Surface *srcSurf = source.megaSurface();
-    SDL_Surface *blitTemp = 0;
     bool touchesTaintedArea = p->touchesTaintedArea(destRect);
-    bool unpack_subimage = srcSurf && gl.unpack_subimage;
 
     const bool scaleIsOne = sourceRect.w == destRect.w && sourceRect.h == destRect.h;
     if (scaleIsOne) {
         smooth = false;
     }
+
+    if (p->isPaged() || source.isPaged())
+    {
+        stretchBltPaged(p, source, destRect, sourceRect, opacity, smooth, touchesTaintedArea);
+        if (!parts)
+            p->addTaintedArea(destRect);
+        p->onModified();
+        return;
+    }
+
+    SDL_Surface *srcSurf = source.megaSurface();
+    SDL_Surface *blitTemp = 0;
+    bool unpack_subimage = srcSurf && gl.unpack_subimage;
 
     if (!srcSurf && opacity == 255 && !touchesTaintedArea)
     {
@@ -1695,13 +2270,29 @@ void Bitmap::gradientFillRect(const IntRect &rect,
     }
     
     quad.setPosRect(rect);
-    
-    p->bindFBO();
-    p->pushSetViewport(shader);
-    
-    p->blitQuad(quad);
-    
-    p->popViewport();
+
+    if (p->isPaged())
+    {
+        IntRect norm = normalizedRect(rect);
+        p->pageGrid.forEachSlice(norm.x, norm.y, norm.w, norm.h, [&](const BitmapPageSlice &s) {
+            const TEXFBO &pg = p->pages[s.pageIndex];
+            FBO::bind(pg.fbo);
+            glState.viewport.pushSet(IntRect(0, 0, pg.width, pg.height));
+            shader.applyViewportProj();
+            shader.setTranslation(Vec2i(-s.pageBounds.x, -s.pageBounds.y));
+            p->blitQuad(quad);
+            glState.viewport.pop();
+        });
+    }
+    else
+    {
+        p->bindFBO();
+        p->pushSetViewport(shader);
+        
+        p->blitQuad(quad);
+        
+        p->popViewport();
+    }
     
     p->addTaintedArea(rect);
     
@@ -1738,6 +2329,7 @@ void Bitmap::clearRect(const IntRect &rect)
     }
 
     p->fillRect(rect, Vec4());
+    p->substractTaintedArea(rect);
     
     p->onModified();
 }
@@ -1752,6 +2344,217 @@ void Bitmap::blur()
     
     if (hasHires()) {
         p->selfHires->blur();
+    }
+
+    if (p->isPaged())
+    {
+        const BitmapPageGrid &grid = p->pageGrid;
+        const int pageCount = grid.pageCount();
+        TexPoolGuard auxGuard;
+        for (int i = 0; i < pageCount; ++i)
+        {
+            BitmapPageRect b = grid.pageBounds(i);
+            auxGuard.request(b.w, b.h);
+        }
+
+        BlurShader &shader = shState->shaders().blur;
+        BlurShader::HPass &pass1 = shader.pass1;
+        BlurShader::VPass &pass2 = shader.pass2;
+        Quad &quad = shState->gpQuad();
+
+        const int maxStrip = std::max(1, grid.pageMax - 2);
+
+        glState.blend.pushSet(false);
+
+        /* Pass 1: Horizontal 3-tap blur (1px left/right neighbor halo when cols > 1). */
+        for (int r = 0; r < grid.rows; ++r)
+        {
+            for (int c = 0; c < grid.cols; ++c)
+            {
+                int idx = grid.indexOf(c, r);
+                TEXFBO &srcPg = p->pages[idx];
+                TEXFBO &dstPg = auxGuard.owned[idx];
+                int pw = srcPg.width;
+                int ph = srcPg.height;
+
+                if (grid.cols == 1)
+                {
+                    FloatRect frect(0, 0, (float)pw, (float)ph);
+                    quad.setTexPosRect(frect, frect);
+                    glState.viewport.pushSet(IntRect(0, 0, pw, ph));
+                    TEX::bind(srcPg.tex);
+                    FBO::bind(dstPg.fbo);
+                    pass1.bind();
+                    pass1.setTexSize(Vec2i(pw, ph));
+                    pass1.applyViewportProj();
+                    quad.draw();
+                    glState.viewport.pop();
+                    continue;
+                }
+
+                for (int sx = 0; sx < pw; sx += maxStrip)
+                {
+                    int sw = std::min(maxStrip, pw - sx);
+                    TEXFBO padded = shState->texPool().request(sw + 2, ph);
+
+                    GLMeta::blitBegin(padded, false, SameScale);
+                    GLMeta::blitSource(srcPg, SameScale);
+                    GLMeta::blitRectangle(IntRect(sx, 0, sw, ph), IntRect(1, 0, sw, ph));
+                    GLMeta::blitEnd();
+
+                    /* Left halo */
+                    GLMeta::blitBegin(padded, false, SameScale);
+                    if (sx > 0)
+                    {
+                        GLMeta::blitSource(srcPg, SameScale);
+                        GLMeta::blitRectangle(IntRect(sx - 1, 0, 1, ph), IntRect(0, 0, 1, ph));
+                    }
+                    else if (c > 0)
+                    {
+                        TEXFBO &leftPg = p->pages[grid.indexOf(c - 1, r)];
+                        GLMeta::blitSource(leftPg, SameScale);
+                        GLMeta::blitRectangle(IntRect(leftPg.width - 1, 0, 1, ph), IntRect(0, 0, 1, ph));
+                    }
+                    else
+                    {
+                        GLMeta::blitSource(srcPg, SameScale);
+                        GLMeta::blitRectangle(IntRect(0, 0, 1, ph), IntRect(0, 0, 1, ph));
+                    }
+                    GLMeta::blitEnd();
+
+                    /* Right halo */
+                    GLMeta::blitBegin(padded, false, SameScale);
+                    if (sx + sw < pw)
+                    {
+                        GLMeta::blitSource(srcPg, SameScale);
+                        GLMeta::blitRectangle(IntRect(sx + sw, 0, 1, ph), IntRect(sw + 1, 0, 1, ph));
+                    }
+                    else if (c + 1 < grid.cols)
+                    {
+                        TEXFBO &rightPg = p->pages[grid.indexOf(c + 1, r)];
+                        GLMeta::blitSource(rightPg, SameScale);
+                        GLMeta::blitRectangle(IntRect(0, 0, 1, ph), IntRect(sw + 1, 0, 1, ph));
+                    }
+                    else
+                    {
+                        GLMeta::blitSource(srcPg, SameScale);
+                        GLMeta::blitRectangle(IntRect(pw - 1, 0, 1, ph), IntRect(sw + 1, 0, 1, ph));
+                    }
+                    GLMeta::blitEnd();
+
+                    quad.setTexPosRect(FloatRect(1, 0, (float)sw, (float)ph),
+                                       FloatRect((float)sx, 0, (float)sw, (float)ph));
+                    glState.viewport.pushSet(IntRect(0, 0, pw, ph));
+                    TEX::bind(padded.tex);
+                    FBO::bind(dstPg.fbo);
+                    pass1.bind();
+                    pass1.setTexSize(Vec2i(sw + 2, ph));
+                    pass1.applyViewportProj();
+                    quad.draw();
+                    glState.viewport.pop();
+
+                    shState->texPool().release(padded);
+                }
+            }
+        }
+
+        /* Pass 2: Vertical 3-tap blur (1px top/bottom neighbor halo when rows > 1). */
+        for (int r = 0; r < grid.rows; ++r)
+        {
+            for (int c = 0; c < grid.cols; ++c)
+            {
+                int idx = grid.indexOf(c, r);
+                TEXFBO &srcPg = auxGuard.owned[idx];
+                TEXFBO &dstPg = p->pages[idx];
+                int pw = srcPg.width;
+                int ph = srcPg.height;
+
+                if (grid.rows == 1)
+                {
+                    FloatRect frect(0, 0, (float)pw, (float)ph);
+                    quad.setTexPosRect(frect, frect);
+                    glState.viewport.pushSet(IntRect(0, 0, pw, ph));
+                    TEX::bind(srcPg.tex);
+                    FBO::bind(dstPg.fbo);
+                    pass2.bind();
+                    pass2.setTexSize(Vec2i(pw, ph));
+                    pass2.applyViewportProj();
+                    quad.draw();
+                    glState.viewport.pop();
+                    continue;
+                }
+
+                for (int sy = 0; sy < ph; sy += maxStrip)
+                {
+                    int sh = std::min(maxStrip, ph - sy);
+                    TEXFBO padded = shState->texPool().request(pw, sh + 2);
+
+                    GLMeta::blitBegin(padded, false, SameScale);
+                    GLMeta::blitSource(srcPg, SameScale);
+                    GLMeta::blitRectangle(IntRect(0, sy, pw, sh), IntRect(0, 1, pw, sh));
+                    GLMeta::blitEnd();
+
+                    /* Top halo */
+                    GLMeta::blitBegin(padded, false, SameScale);
+                    if (sy > 0)
+                    {
+                        GLMeta::blitSource(srcPg, SameScale);
+                        GLMeta::blitRectangle(IntRect(0, sy - 1, pw, 1), IntRect(0, 0, pw, 1));
+                    }
+                    else if (r > 0)
+                    {
+                        TEXFBO &topPg = auxGuard.owned[grid.indexOf(c, r - 1)];
+                        GLMeta::blitSource(topPg, SameScale);
+                        GLMeta::blitRectangle(IntRect(0, topPg.height - 1, pw, 1), IntRect(0, 0, pw, 1));
+                    }
+                    else
+                    {
+                        GLMeta::blitSource(srcPg, SameScale);
+                        GLMeta::blitRectangle(IntRect(0, 0, pw, 1), IntRect(0, 0, pw, 1));
+                    }
+                    GLMeta::blitEnd();
+
+                    /* Bottom halo */
+                    GLMeta::blitBegin(padded, false, SameScale);
+                    if (sy + sh < ph)
+                    {
+                        GLMeta::blitSource(srcPg, SameScale);
+                        GLMeta::blitRectangle(IntRect(0, sy + sh, pw, 1), IntRect(0, sh + 1, pw, 1));
+                    }
+                    else if (r + 1 < grid.rows)
+                    {
+                        TEXFBO &botPg = auxGuard.owned[grid.indexOf(c, r + 1)];
+                        GLMeta::blitSource(botPg, SameScale);
+                        GLMeta::blitRectangle(IntRect(0, 0, pw, 1), IntRect(0, sh + 1, pw, 1));
+                    }
+                    else
+                    {
+                        GLMeta::blitSource(srcPg, SameScale);
+                        GLMeta::blitRectangle(IntRect(0, ph - 1, pw, 1), IntRect(0, sh + 1, pw, 1));
+                    }
+                    GLMeta::blitEnd();
+
+                    quad.setTexPosRect(FloatRect(0, 1, (float)pw, (float)sh),
+                                       FloatRect(0, (float)sy, (float)pw, (float)sh));
+                    glState.viewport.pushSet(IntRect(0, 0, pw, ph));
+                    TEX::bind(padded.tex);
+                    FBO::bind(dstPg.fbo);
+                    pass2.bind();
+                    pass2.setTexSize(Vec2i(pw, sh + 2));
+                    pass2.applyViewportProj();
+                    quad.draw();
+                    glState.viewport.pop();
+
+                    shState->texPool().release(padded);
+                }
+            }
+        }
+
+        glState.blend.pop();
+
+        p->addTaintedArea(this->rect());
+        p->onModified();
+        return;
     }
 
     // TODO: Is there some kind of blur radius that we need to handle for high-res mode?
@@ -1818,6 +2621,148 @@ void Bitmap::radialBlur(int angle, int divisions)
     float angleStep = (float) angle / (divisions-1);
     float opacity   = 1.0f / divisions;
     float baseAngle = -((float) angle / 2);
+
+    if (p->isPaged())
+    {
+        const BitmapPageGrid &grid = p->pageGrid;
+        const int pageCount = grid.pageCount();
+        TexPoolGuard newGuard;
+        for (int i = 0; i < pageCount; ++i)
+        {
+            BitmapPageRect b = grid.pageBounds(i);
+            newGuard.request(b.w, b.h);
+        }
+
+        glState.clearColor.pushSet(Vec4());
+        for (int dIdx = 0; dIdx < pageCount; ++dIdx)
+        {
+            FBO::bind(newGuard.owned[dIdx].fbo);
+            FBO::clear();
+        }
+        glState.clearColor.pop();
+
+        ColorQuadArray qArray;
+        qArray.resize(5);
+        std::vector<Vertex> &vert = qArray.vertices;
+        for (int k = 0; k < 4 * 5; ++k)
+            vert[k].color = Vec4(1, 1, 1, opacity);
+
+        auto drawBlurChunk = [&](const TEXFBO &tex, const FloatRect &texRect,
+                                 int gx, int gy, int gw, int gh) {
+            int q = 0;
+            q += Quad::setTexPosRect(&vert[q * 4], texRect,
+                                     FloatRect((float)gx, (float)gy, (float)gw, (float)gh));
+            q += Quad::setTexPosRect(&vert[q * 4], texRect,
+                                     FloatRect((float)gx, (float)-gy, (float)gw, (float)-gh));
+            q += Quad::setTexPosRect(&vert[q * 4], texRect,
+                                     FloatRect((float)gx, (float)(2 * _height - gy), (float)gw, (float)-gh));
+            q += Quad::setTexPosRect(&vert[q * 4], texRect,
+                                     FloatRect((float)-gx, (float)gy, (float)-gw, (float)gh));
+            q += Quad::setTexPosRect(&vert[q * 4], texRect,
+                                     FloatRect((float)(2 * _width - gx), (float)gy, (float)-gw, (float)gh));
+            qArray.commit();
+
+            glState.blendMode.pushSet(BlendAddition);
+            SimpleMatrixShader &shader = shState->shaders().simpleMatrix;
+            shader.bind();
+            TEX::bind(tex.tex);
+            shader.setTexSize(Vec2i(tex.width, tex.height));
+            TEX::setSmooth(true);
+
+            for (int dIdx = 0; dIdx < pageCount; ++dIdx)
+            {
+                BitmapPageRect db = grid.pageBounds(dIdx);
+                FBO::bind(newGuard.owned[dIdx].fbo);
+                glState.viewport.pushSet(IntRect(0, 0, db.w, db.h));
+                shader.applyViewportProj();
+
+                Transform trans;
+                trans.setOrigin(Vec2(_width / 2.0f, _height / 2.0f));
+                trans.setPosition(Vec2(_width / 2.0f - (float)db.x, _height / 2.0f - (float)db.y));
+
+                for (int step = 0; step < divisions; ++step)
+                {
+                    trans.setRotation(baseAngle + step * angleStep);
+                    shader.setMatrix(trans.getMatrix());
+                    qArray.draw();
+                }
+
+                glState.viewport.pop();
+            }
+
+            TEX::setSmooth(false);
+            glState.blendMode.pop();
+        };
+
+        for (int sIdx = 0; sIdx < pageCount; ++sIdx)
+        {
+            BitmapPageRect sb = grid.pageBounds(sIdx);
+            std::function<void(int, int, int, int)> emitBlurSub = [&](int gx, int gy, int gw, int gh) {
+                const bool touchesInternalPageEdge =
+                    (gx > 0 && gx == sb.x) ||
+                    (gx + gw < _width && gx + gw == sb.x + sb.w) ||
+                    (gy > 0 && gy == sb.y) ||
+                    (gy + gh < _height && gy + gh == sb.y + sb.h);
+
+                if (!touchesInternalPageEdge)
+                {
+                    drawBlurChunk(p->pages[sIdx],
+                                  FloatRect((float)(gx - sb.x), (float)(gy - sb.y), (float)gw, (float)gh),
+                                  gx, gy, gw, gh);
+                    return;
+                }
+
+                const int padL = (gx > 0) ? 1 : 0;
+                const int padR = (gx + gw < _width) ? 1 : 0;
+                const int padT = (gy > 0) ? 1 : 0;
+                const int padB = (gy + gh < _height) ? 1 : 0;
+
+                if (gw + padL + padR > grid.pageMax && gw > 1)
+                {
+                    int half = gw / 2;
+                    emitBlurSub(gx, gy, half, gh);
+                    emitBlurSub(gx + half, gy, gw - half, gh);
+                    return;
+                }
+                if (gh + padT + padB > grid.pageMax && gh > 1)
+                {
+                    int half = gh / 2;
+                    emitBlurSub(gx, gy, gw, half);
+                    emitBlurSub(gx, gy + half, gw, gh - half);
+                    return;
+                }
+
+                TexPoolGuard haloGuard;
+                const int hx0 = gx - padL;
+                const int hy0 = gy - padT;
+                const int hw = gw + padL + padR;
+                const int hh = gh + padT + padB;
+                TEXFBO &halo = haloGuard.request(hw, hh);
+
+                grid.forEachSlice(hx0, hy0, hw, hh, [&](const BitmapPageSlice &piece) {
+                    IntRect srcSub(piece.localRect.x, piece.localRect.y,
+                                   piece.localRect.w, piece.localRect.h);
+                    IntRect dstSub(piece.globalRect.x - hx0, piece.globalRect.y - hy0,
+                                   piece.globalRect.w, piece.globalRect.h);
+                    GLMeta::blitBegin(halo, false, SameScale);
+                    GLMeta::blitSource(p->pages[piece.pageIndex], SameScale);
+                    GLMeta::blitRectangle(srcSub, dstSub, false);
+                    GLMeta::blitEnd();
+                });
+
+                drawBlurChunk(halo,
+                              FloatRect((float)padL, (float)padT, (float)gw, (float)gh),
+                              gx, gy, gw, gh);
+            };
+
+            emitBlurSub(sb.x, sb.y, sb.w, sb.h);
+        }
+
+        std::swap(p->pages, newGuard.owned);
+        p->addTaintedArea(rect());
+        p->onModified();
+        return;
+    }
     
     ColorQuadArray qArray;
     qArray.resize(5);
@@ -1916,13 +2861,26 @@ void Bitmap::clear()
         p->selfHires->clear();
     }
 
-    p->bindFBO();
-    
-    glState.clearColor.pushSet(Vec4());
-    
-    FBO::clear();
-    
-    glState.clearColor.pop();
+    if (p->isPaged())
+    {
+        glState.clearColor.pushSet(Vec4());
+        for (const TEXFBO &pg : p->pages)
+        {
+            FBO::bind(pg.fbo);
+            FBO::clear();
+        }
+        glState.clearColor.pop();
+    }
+    else
+    {
+        p->bindFBO();
+        
+        glState.clearColor.pushSet(Vec4());
+        
+        FBO::clear();
+        
+        glState.clearColor.pop();
+    }
     
     p->clearTaintedArea();
     
@@ -2022,14 +2980,17 @@ Color Bitmap::getPixel(int x, int y) const
     if (!p->surface)
     {
         p->allocSurface();
-        
-        FBO::bind(p->gl.fbo);
-        
-        glState.viewport.pushSet(IntRect(0, 0, width(), height()));
-        
-        gl.ReadPixels(0, 0, width(), height(), GL_RGBA, GL_UNSIGNED_BYTE, p->surface->pixels);
-        
-        glState.viewport.pop();
+        if (p->isPaged())
+        {
+            p->readPagesToBuffer((uint8_t *)p->surface->pixels, p->surface->pitch);
+        }
+        else
+        {
+            FBO::bind(p->gl.fbo);
+            glState.viewport.pushSet(IntRect(0, 0, width(), height()));
+            gl.ReadPixels(0, 0, width(), height(), GL_RGBA, GL_UNSIGNED_BYTE, p->surface->pixels);
+            glState.viewport.pop();
+        }
     }
     
     uint32_t pixel = getPixelAt(p->surface, p->format, x, y);
@@ -2079,6 +3040,9 @@ void Bitmap::setPixel(int x, int y, const Color &color)
         }
     }
 
+    if (x < 0 || y < 0 || x >= width() || y >= height())
+        return;
+
     uint8_t pixel[] =
     {
         (uint8_t) clamp<double>(color.red,   0, 255),
@@ -2086,9 +3050,19 @@ void Bitmap::setPixel(int x, int y, const Color &color)
         (uint8_t) clamp<double>(color.blue,  0, 255),
         (uint8_t) clamp<double>(color.alpha, 0, 255)
     };
-    
-    TEX::bind(p->gl.tex);
-    TEX::uploadSubImage(x, y, 1, 1, &pixel, GL_RGBA);
+
+    if (p->isPaged())
+    {
+        int idx = p->pageGrid.pageIndexAt(x, y);
+        BitmapPageRect b = p->pageGrid.pageBounds(idx);
+        TEX::bind(p->pages[idx].tex);
+        TEX::uploadSubImage(x - b.x, y - b.y, 1, 1, &pixel, GL_RGBA);
+    }
+    else
+    {
+        TEX::bind(p->gl.tex);
+        TEX::uploadSubImage(x, y, 1, 1, &pixel, GL_RGBA);
+    }
     
     p->addTaintedArea(IntRect(x, y, 1, 1));
     
@@ -2119,6 +3093,9 @@ bool Bitmap::getRaw(void *output, int output_size)
         void *src = (p->megaSurface) ? p->megaSurface->pixels : p->surface->pixels;
         memcpy(output, src, output_size);
     }
+    else if (p->isPaged()) {
+        p->readPagesToBuffer((uint8_t *)output, width() * 4);
+    }
     else {
         FBO::bind(getGLTypes().fbo);
         gl.ReadPixels(0,0,width(),height(),GL_RGBA,GL_UNSIGNED_BYTE,output);
@@ -2143,9 +3120,44 @@ void Bitmap::replaceRaw(void *pixel_data, int size)
     
     if (size != w*h*4)
         throw Exception(Exception::MKXPError, "Replacement bitmap data is not large enough (given %i bytes, need %i)", size, requiredsize);
-    
-    TEX::bind(getGLTypes().tex);
-    TEX::uploadImage(w, h, pixel_data, GL_RGBA);
+
+    if (p->isPaged())
+    {
+        for (int i = 0; i < p->pageGrid.pageCount(); ++i)
+        {
+            BitmapPageRect b = p->pageGrid.pageBounds(i);
+            TEX::bind(p->pages[i].tex);
+            if (p->pageGrid.cols == 1)
+            {
+                const uint8_t *src = (const uint8_t *)pixel_data + (size_t)b.y * w * 4;
+                TEX::uploadImage(b.w, b.h, src, GL_RGBA);
+            }
+            else if (::gl.unpack_subimage)
+            {
+                ::gl.PixelStorei(GL_UNPACK_ROW_LENGTH, w);
+                ::gl.PixelStorei(GL_UNPACK_SKIP_PIXELS, b.x);
+                ::gl.PixelStorei(GL_UNPACK_SKIP_ROWS, b.y);
+                TEX::uploadSubImage(0, 0, b.w, b.h, pixel_data, GL_RGBA);
+                GLMeta::subRectImageEnd();
+            }
+            else
+            {
+                std::vector<uint8_t> tmp((size_t)b.w * b.h * 4);
+                for (int r = 0; r < b.h; ++r)
+                {
+                    const uint8_t *srcRow = (const uint8_t *)pixel_data
+                        + ((size_t)(b.y + r) * w + b.x) * 4;
+                    memcpy(tmp.data() + (size_t)r * b.w * 4, srcRow, (size_t)b.w * 4);
+                }
+                TEX::uploadImage(b.w, b.h, tmp.data(), GL_RGBA);
+            }
+        }
+    }
+    else
+    {
+        TEX::bind(getGLTypes().tex);
+        TEX::uploadImage(w, h, pixel_data, GL_RGBA);
+    }
     
     taintArea(IntRect(0,0,w,h));
     p->onModified();
@@ -2195,17 +3207,31 @@ void Bitmap::uploadCPURect(int x, int y, int w, int h)
         Debug() << "GAME BUG: Game is calling uploadCPURect on low-res Bitmap; you may want to patch the game to improve graphics quality.";
     }
 
-    TEX::bind(p->gl.tex);
+    if (p->isPaged())
+    {
+        p->pageGrid.forEachSlice(x, y, w, h, [&](const BitmapPageSlice &s) {
+            TEX::bind(p->pages[s.pageIndex].tex);
+            GLMeta::subRectImageUpload(bw, s.globalRect.x, s.globalRect.y,
+                                       s.localRect.x, s.localRect.y,
+                                       s.localRect.w, s.localRect.h,
+                                       p->surface, GL_RGBA);
+            GLMeta::subRectImageEnd();
+        });
+    }
+    else
+    {
+        TEX::bind(p->gl.tex);
 
-    /* Extract the sub-rect from the (row-aligned, full-width) CPU
-     * surface. `subRectImageUpload` handles both the GLES3 /
-     * GL_EXT_unpack_subimage fast path (pixel-store state) and the
-     * fallback path (SDL_BlitSurface into a tight scratch). The
-     * paired `subRectImageEnd` is MANDATORY: without it, the unpack
-     * row-length / skip state leaks into the next unrelated GL
-     * texture upload and corrupts it silently. */
-    GLMeta::subRectImageUpload(bw, x, y, x, y, w, h, p->surface, GL_RGBA);
-    GLMeta::subRectImageEnd();
+        /* Extract the sub-rect from the (row-aligned, full-width) CPU
+         * surface. `subRectImageUpload` handles both the GLES3 /
+         * GL_EXT_unpack_subimage fast path (pixel-store state) and the
+         * fallback path (SDL_BlitSurface into a tight scratch). The
+         * paired `subRectImageEnd` is MANDATORY: without it, the unpack
+         * row-length / skip state leaks into the next unrelated GL
+         * texture upload and corrupts it silently. */
+        GLMeta::subRectImageUpload(bw, x, y, x, y, w, h, p->surface, GL_RGBA);
+        GLMeta::subRectImageEnd();
+    }
 
     taintArea(IntRect(x, y, w, h));
 
@@ -2294,6 +3320,42 @@ void Bitmap::hueChange(int hue)
 
     if ((hue % 360) == 0)
         return;
+
+    if (p->isPaged())
+    {
+        TexPoolGuard newGuard;
+        for (int i = 0; i < p->pageGrid.pageCount(); ++i)
+        {
+            BitmapPageRect b = p->pageGrid.pageBounds(i);
+            newGuard.request(b.w, b.h);
+        }
+
+        HueShader &shader = shState->shaders().hue;
+        shader.bind();
+        shader.setHueAdjust(wrapRange(hue, 0, 359) / 360.0f);
+
+        Quad &quad = shState->gpQuad();
+        quad.setColor(Vec4(1, 1, 1, 1));
+
+        for (int i = 0; i < p->pageGrid.pageCount(); ++i)
+        {
+            BitmapPageRect b = p->pageGrid.pageBounds(i);
+            FloatRect texRect(0, 0, (float)b.w, (float)b.h);
+            quad.setTexPosRect(texRect, texRect);
+
+            FBO::bind(newGuard.owned[i].fbo);
+            glState.viewport.pushSet(IntRect(0, 0, b.w, b.h));
+            shader.applyViewportProj();
+            p->bindPageTex(i, shader);
+            p->blitQuad(quad);
+            glState.viewport.pop();
+        }
+
+        TEX::unbind();
+        std::swap(p->pages, newGuard.owned);
+        p->onModified();
+        return;
+    }
     
     TEXFBO newTex = shState->texPool().request(width(), height());
     
@@ -2925,6 +3987,206 @@ TEXFBO &Bitmap::getGLTypes() const
     return p->getGLTypes();
 }
 
+bool Bitmap::isPaged() const
+{
+    guardDisposed();
+    return p->isPaged();
+}
+
+const BitmapPageGrid &Bitmap::pageGrid() const
+{
+    guardDisposed();
+    return p->pageGrid;
+}
+
+TEXFBO &Bitmap::pageAt(int index) const
+{
+    guardDisposed();
+    return p->pages[index];
+}
+
+void Bitmap::bindPageTex(int pageIndex, ShaderBase &shader) const
+{
+    guardDisposed();
+    p->bindPageTex(pageIndex, shader);
+}
+
+void Bitmap::copyPagedRectToFBO(TEXFBO &dst, int srcX, int srcY, int srcW, int srcH) const
+{
+    guardDisposed();
+    if (!p->isPaged() || srcW <= 0 || srcH <= 0)
+        return;
+
+    FBO::bind(dst.fbo);
+    glState.viewport.pushSet(IntRect(0, 0, srcW, srcH));
+    glState.scissorTest.pushSet(false);
+    glState.blend.pushSet(false);
+
+    SimpleShader &sh = shState->shaders().simple;
+    sh.bind();
+    sh.applyViewportProj();
+    sh.setTranslation(Vec2i(0, 0));
+
+    Quad &q = shState->gpQuad();
+    p->pageGrid.forEachSlice(srcX, srcY, srcW, srcH, [&](const BitmapPageSlice &piece) {
+        bindPageTex(piece.pageIndex, sh);
+        FloatRect texRect((float)piece.localRect.x, (float)piece.localRect.y,
+                          (float)piece.localRect.w, (float)piece.localRect.h);
+        FloatRect posRect((float)(piece.globalRect.x - srcX),
+                          (float)(piece.globalRect.y - srcY),
+                          (float)piece.globalRect.w,
+                          (float)piece.globalRect.h);
+        q.setTexPosRect(texRect, posRect);
+        q.draw();
+    });
+
+    glState.blend.pop();
+    glState.scissorTest.pop();
+    glState.viewport.pop();
+}
+
+void Bitmap::drawPagedQuad(ShaderBase &shader, const Vec2i &translation,
+                           const FloatRect &srcRect, const FloatRect &dstRect,
+                           const Vec4 &color, bool smooth) const
+{
+    guardDisposed();
+    if (srcRect.w <= 0.0f || srcRect.h <= 0.0f || dstRect.w <= 0.0f || dstRect.h <= 0.0f)
+        return;
+
+    const Bitmap *drawBm = hasHires() ? getHires() : this;
+    if (!drawBm->isPaged())
+        return;
+
+    const float sx = (width() > 0)
+        ? (float)drawBm->width() / (float)width() : 1.0f;
+    const float sy = (height() > 0)
+        ? (float)drawBm->height() / (float)height() : 1.0f;
+
+    const float ex0 = srcRect.x * sx;
+    const float ey0 = srcRect.y * sy;
+    const float ew = srcRect.w * sx;
+    const float eh = srcRect.h * sy;
+    const int ix0 = clamp((int)floorf(ex0), 0, drawBm->width());
+    const int iy0 = clamp((int)floorf(ey0), 0, drawBm->height());
+    const int ix1 = clamp((int)ceilf(ex0 + ew), 0, drawBm->width());
+    const int iy1 = clamp((int)ceilf(ey0 + eh), 0, drawBm->height());
+    if (ix1 <= ix0 || iy1 <= iy0)
+        return;
+
+    const BitmapPageGrid &grid = drawBm->pageGrid();
+    const int haloRadius = smooth ? 1 : 0;
+    Quad &q = shState->gpQuad();
+
+    auto emitChunk = [&](float cx0, float cy0, float cx1, float cy1,
+                         float texOriginX, float texOriginY) {
+        const float u0 = (cx0 - ex0) / ew;
+        const float u1 = (cx1 - ex0) / ew;
+        const float v0 = (cy0 - ey0) / eh;
+        const float v1 = (cy1 - ey0) / eh;
+        q.setColor(color);
+        q.setTexPosRect(
+            FloatRect(cx0 - texOriginX, cy0 - texOriginY, cx1 - cx0, cy1 - cy0),
+            FloatRect(dstRect.x + u0 * dstRect.w, dstRect.y + v0 * dstRect.h,
+                      (u1 - u0) * dstRect.w, (v1 - v0) * dstRect.h));
+        q.draw();
+    };
+
+    grid.forEachSlice(ix0, iy0, ix1 - ix0, iy1 - iy0, [&](const BitmapPageSlice &s) {
+        const float gx0 = std::max(ex0, (float)s.globalRect.x);
+        const float gx1 = std::min(ex0 + ew, (float)(s.globalRect.x + s.globalRect.w));
+        const float gy0 = std::max(ey0, (float)s.globalRect.y);
+        const float gy1 = std::min(ey0 + eh, (float)(s.globalRect.y + s.globalRect.h));
+        if (gx1 <= gx0 || gy1 <= gy0)
+            return;
+
+        std::function<void(float, float, float, float)> emitSub =
+            [&](float cx0, float cy0, float cx1, float cy1) {
+            const int subIx0 = clamp((int)floorf(cx0), s.pageBounds.x, s.pageBounds.x + s.pageBounds.w);
+            const int subIy0 = clamp((int)floorf(cy0), s.pageBounds.y, s.pageBounds.y + s.pageBounds.h);
+            const int subIx1 = clamp((int)ceilf(cx1), s.pageBounds.x, s.pageBounds.x + s.pageBounds.w);
+            const int subIy1 = clamp((int)ceilf(cy1), s.pageBounds.y, s.pageBounds.y + s.pageBounds.h);
+            const int iw = subIx1 - subIx0;
+            const int ih = subIy1 - subIy0;
+            if (iw <= 0 || ih <= 0)
+                return;
+
+            const bool needsHalo = haloRadius > 0 &&
+                ((s.pageBounds.x > 0 && subIx0 - s.pageBounds.x < haloRadius) ||
+                 (s.pageBounds.x + s.pageBounds.w < grid.totalW &&
+                  s.pageBounds.x + s.pageBounds.w - subIx1 < haloRadius) ||
+                 (s.pageBounds.y > 0 && subIy0 - s.pageBounds.y < haloRadius) ||
+                 (s.pageBounds.y + s.pageBounds.h < grid.totalH &&
+                  s.pageBounds.y + s.pageBounds.h - subIy1 < haloRadius));
+
+            if (!needsHalo)
+            {
+                drawBm->bindPageTex(s.pageIndex, shader);
+                if (smooth)
+                    TEX::setSmooth(true);
+                emitChunk(cx0, cy0, cx1, cy1, (float)s.pageBounds.x, (float)s.pageBounds.y);
+                if (smooth)
+                    TEX::setSmooth(false);
+                return;
+            }
+
+            const int padL = std::min(haloRadius, subIx0);
+            const int padR = std::min(haloRadius, grid.totalW - subIx1);
+            const int padT = std::min(haloRadius, subIy0);
+            const int padB = std::min(haloRadius, grid.totalH - subIy1);
+
+            if (iw + padL + padR > grid.pageMax && iw > 1)
+            {
+                float mid = (float)(subIx0 + iw / 2);
+                emitSub(cx0, cy0, mid, cy1);
+                emitSub(mid, cy0, cx1, cy1);
+                return;
+            }
+            if (ih + padT + padB > grid.pageMax && ih > 1)
+            {
+                float mid = (float)(subIy0 + ih / 2);
+                emitSub(cx0, cy0, cx1, mid);
+                emitSub(cx0, mid, cx1, cy1);
+                return;
+            }
+
+            const int hx0 = subIx0 - padL;
+            const int hy0 = subIy0 - padT;
+            const int hw = iw + padL + padR;
+            const int hh = ih + padT + padB;
+
+            FBO::ID prevFBO = FBO::boundFramebufferID;
+            TEXFBO halo = shState->texPool().request(hw, hh);
+            try
+            {
+                drawBm->copyPagedRectToFBO(halo, hx0, hy0, hw, hh);
+                FBO::bind(prevFBO);
+
+                shader.bind();
+                shader.applyViewportProj();
+                shader.setTranslation(translation);
+                TEX::bind(halo.tex);
+                shader.setTexSize(Vec2i(hw, hh));
+                if (smooth)
+                    TEX::setSmooth(true);
+                emitChunk(cx0, cy0, cx1, cy1, (float)hx0, (float)hy0);
+                if (smooth)
+                    TEX::setSmooth(false);
+            }
+            catch (...)
+            {
+                FBO::bind(prevFBO);
+                shState->texPool().release(halo);
+                throw;
+            }
+            shState->texPool().release(halo);
+        };
+
+        emitSub(gx0, gy0, gx1, gy1);
+    });
+
+    q.setColor(Vec4(1, 1, 1, 1));
+}
+
 SDL_Surface *Bitmap::surface() const
 {
     if (hasHires()) {
@@ -3077,7 +4339,10 @@ int Bitmap::addFrame(Bitmap &source, int position)
     source.p->drawOwnHeldText();
     
     GUARD_MEGA;
-    
+
+    if (p->isPaged() || source.isPaged())
+        throw Exception(Exception::MKXPError, "Animated bitmaps larger than the texture limit are not supported");
+
     if (hasHires()) {
         Debug() << "BUG: High-res Bitmap addFrame dest not implemented";
     }
@@ -3282,56 +4547,6 @@ void Bitmap::bindTex(ShaderBase &shader, bool substituteLoresSize)
     p->bindTexture(shader, substituteLoresSize);
 }
 
-bool Bitmap::bindTexMega(ShaderBase &shader, const IntRect &srcRect)
-{
-    if (!p->megaSurface)
-        return false;
-    
-    int x = clamp(srcRect.x, 0, p->megaSurface->w);
-    int y = clamp(srcRect.y, 0, p->megaSurface->h);
-    int w = clamp(srcRect.w, 0, p->megaSurface->w - x);
-    int h = clamp(srcRect.h, 0, p->megaSurface->h - y);
-    
-    if (w <= 0 || h <= 0)
-        return false;
-    
-    /* Use the shared general-purpose TexFBO as our temp texture */
-    TEXFBO &gpTF = shState->gpTexFBO(w, h);
-    
-    /* Extract the src_rect region and upload it */
-    if (gl.unpack_subimage)
-    {
-        TEX::bind(gpTF.tex);
-        gl.PixelStorei(GL_UNPACK_ROW_LENGTH, p->megaSurface->pitch / p->format->BytesPerPixel);
-        gl.PixelStorei(GL_UNPACK_SKIP_PIXELS, x);
-        gl.PixelStorei(GL_UNPACK_SKIP_ROWS, y);
-        TEX::uploadSubImage(0, 0, w, h, p->megaSurface->pixels, GL_RGBA);
-        GLMeta::subRectImageEnd();
-    }
-    else
-    {
-        /* No sub-image extension: crop to a temp surface first */
-        SDL_Surface *tmp = SDL_CreateRGBSurface(
-            0, w, h,
-            p->format->BitsPerPixel,
-            p->format->Rmask, p->format->Gmask,
-            p->format->Bmask, p->format->Amask);
-        if (!tmp)
-            return false;
-        
-        SDL_Rect sdlSrc = { x, y, w, h };
-        SDL_BlitSurface(p->megaSurface, &sdlSrc, tmp, NULL);
-        
-        TEX::bind(gpTF.tex);
-        TEX::uploadSubImage(0, 0, w, h, tmp->pixels, GL_RGBA);
-        SDL_FreeSurface(tmp);
-    }
-    
-    shader.setTexSize(Vec2i(gpTF.width, gpTF.height));
-    
-    return true;
-}
-
 void Bitmap::taintArea(const IntRect &rect)
 {
     if (hasHires()) {
@@ -3363,13 +4578,30 @@ void Bitmap::assumeRubyGC()
 void Bitmap::releaseResources()
 {
     p->dropHeldText();
+
+    loresDispCon.disconnect();
+    if (p->selfLores && !p->selfLores->isDisposed() && p->selfLores->p && p->selfLores->p->selfHires == this)
+    {
+        p->selfLores->p->selfHires = nullptr;
+        p->selfLores->p->gl.selfHires = nullptr;
+    }
+    p->selfLores = nullptr;
+    p->gl.selfHires = nullptr;
     
     if (p->selfHires && !p->assumingRubyGC) {
         delete p->selfHires;
     }
+    p->selfHires = nullptr;
+
+    if (p->surface) {
+        SDL_FreeSurface(p->surface);
+        p->surface = 0;
+    }
 
     if (p->megaSurface)
         SDL_FreeSurface(p->megaSurface);
+    else if (p->isPaged())
+        p->releasePages();
     else if (p->animation.enabled) {
         p->animation.enabled = false;
         p->animation.playing = false;

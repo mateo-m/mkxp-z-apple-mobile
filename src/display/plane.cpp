@@ -198,8 +198,6 @@ void Plane::setBitmap(Bitmap *value)
 	}
 
 	p->bitmapDispCon = value->wasDisposed.connect(&PlanePrivate::bitmapDisposal, p);
-
-	value->ensureNonMega();
 }
 
 void Plane::setOX(int value)
@@ -287,6 +285,7 @@ void Plane::draw()
 
 		shader.bind();
 		shader.applyViewportProj();
+		shader.setTranslation(Vec2i());
 		shader.setTone(p->tone->norm);
 		shader.setColor(p->color->norm);
 		shader.setFlash(Vec4());
@@ -306,6 +305,106 @@ void Plane::draw()
 	}
 
 	glState.blendMode.pushSet(p->blendType);
+
+	Bitmap *drawBm = p->bitmap->hasHires() ? p->bitmap->getHires() : p->bitmap;
+	if (drawBm->isPaged())
+	{
+		if (p->zoomX != 0 && p->zoomY != 0)
+		{
+			const int bmW = drawBm->width();
+			const int bmH = drawBm->height();
+			const bool flipX = p->zoomX < 0;
+			const bool flipY = p->zoomY < 0;
+			const float sw = p->bitmap->width() * fabsf(p->zoomX);
+			const float sh = p->bitmap->height() * fabsf(p->zoomY);
+			const float effZoomX = (bmW > 0) ? (sw / (float)bmW) : 0.0f;
+			const float effZoomY = (bmH > 0) ? (sh / (float)bmH) : 0.0f;
+			const float wox = fwrap((float)(p->sceneGeo.orig.x + p->ox), sw);
+			const float woy = fwrap((float)(p->sceneGeo.orig.y + p->oy), sh);
+			const int vpw = p->sceneGeo.rect.w;
+			const int vph = p->sceneGeo.rect.h;
+			const float vx0 = (float)p->sceneGeo.rect.x;
+			const float vy0 = (float)p->sceneGeo.rect.y;
+
+			if (vpw > 0 && vph > 0 && sw > 0 && sh > 0 && effZoomX > 0 && effZoomY > 0)
+			{
+				const int tilesX = (int)ceilf((vpw - sw + wox) / sw) + 1;
+				const int tilesY = (int)ceilf((vph - sh + woy) / sh) + 1;
+
+				glState.scissorTest.pushSet(true);
+				glState.scissorBox.push();
+				glState.scissorBox.setIntersect(p->sceneGeo.rect);
+
+				Quad &q = shState->gpQuad();
+				const BitmapPageGrid &grid = drawBm->pageGrid();
+
+				for (int ty = 0; ty < tilesY; ++ty)
+				{
+					float tileY = ty * sh - woy;
+					float visY0 = std::max(0.0f, tileY);
+					float visY1 = std::min((float)vph, tileY + sh);
+					if (visY1 <= visY0)
+						continue;
+
+					int srcY0 = flipY
+						? clamp((int)floorf((float)bmH - (visY1 - tileY) / effZoomY), 0, bmH)
+						: clamp((int)floorf((visY0 - tileY) / effZoomY), 0, bmH);
+					int srcY1 = flipY
+						? clamp((int)ceilf((float)bmH - (visY0 - tileY) / effZoomY), 0, bmH)
+						: clamp((int)ceilf((visY1 - tileY) / effZoomY), 0, bmH);
+					if (srcY1 <= srcY0)
+						continue;
+
+					for (int tx = 0; tx < tilesX; ++tx)
+					{
+						float tileX = tx * sw - wox;
+						float visX0 = std::max(0.0f, tileX);
+						float visX1 = std::min((float)vpw, tileX + sw);
+						if (visX1 <= visX0)
+							continue;
+
+						int srcX0 = flipX
+							? clamp((int)floorf((float)bmW - (visX1 - tileX) / effZoomX), 0, bmW)
+							: clamp((int)floorf((visX0 - tileX) / effZoomX), 0, bmW);
+						int srcX1 = flipX
+							? clamp((int)ceilf((float)bmW - (visX0 - tileX) / effZoomX), 0, bmW)
+							: clamp((int)ceilf((visX1 - tileX) / effZoomX), 0, bmW);
+						if (srcX1 <= srcX0)
+							continue;
+
+						grid.forEachSlice(srcX0, srcY0, srcX1 - srcX0, srcY1 - srcY0, [&](const BitmapPageSlice &s) {
+							drawBm->bindPageTex(s.pageIndex, *base);
+							FloatRect texRect((float)s.localRect.x,
+							                  (float)s.localRect.y,
+							                  (float)s.localRect.w,
+							                  (float)s.localRect.h);
+							if (flipX)
+								texRect = texRect.hFlipped();
+							if (flipY)
+								texRect = FloatRect(texRect.x, texRect.y + texRect.h, texRect.w, -texRect.h);
+							float posX = flipX
+								? (vx0 + tileX + (float)(bmW - (s.globalRect.x + s.globalRect.w)) * effZoomX)
+								: (vx0 + tileX + (float)s.globalRect.x * effZoomX);
+							float posY = flipY
+								? (vy0 + tileY + (float)(bmH - (s.globalRect.y + s.globalRect.h)) * effZoomY)
+								: (vy0 + tileY + (float)s.globalRect.y * effZoomY);
+							FloatRect posRect(posX, posY,
+							                  (float)s.globalRect.w * effZoomX,
+							                  (float)s.globalRect.h * effZoomY);
+							q.setTexPosRect(texRect, posRect);
+							q.draw();
+						});
+					}
+				}
+
+				glState.scissorBox.pop();
+				glState.scissorTest.pop();
+			}
+		}
+
+		glState.blendMode.pop();
+		return;
+	}
 
 	p->bitmap->bindTex(*base);
 
