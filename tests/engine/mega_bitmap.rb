@@ -631,10 +631,24 @@ check_paged('Tilemap draws directly from pages when tileset exceeds atlas capaci
         EngineTest.assert_pixel(snap, [80, 16], GREEN_PIXEL, 'direct far-page zlayer tile')
       end
 
+      tilemap.ox = 16
       tilemap.tone = Tone.new(0, 255, 0, 0)
       Graphics.update
       EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
-        EngineTest.assert_pixel(snap, [112, 16], [255, 255, 0, 255], 'direct effect tile at y >= 928')
+        EngineTest.assert_pixel(snap, [96, 16], [255, 255, 0, 255], 'direct effect tile at y >= 928')
+      end
+
+      EngineTest.bitmap(64, 32, GREEN) do |pbm|
+        pbm.fill_rect(32, 0, 32, 32, BLUE)
+        EngineTest.owning(Plane.new) do |plane|
+          plane.bitmap = pbm
+          plane.z = 200
+          plane.tone = Tone.new(1, 0, 0, 0)
+          Graphics.update
+          EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+            EngineTest.assert_pixel(snap, [24, 16], [1, 255, 0, 255], 'plane not shifted by tilemap')
+          end
+        end
       end
     end
   end

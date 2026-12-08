@@ -285,6 +285,7 @@ void Plane::draw()
 
 		shader.bind();
 		shader.applyViewportProj();
+		shader.setTranslation(Vec2i());
 		shader.setTone(p->tone->norm);
 		shader.setColor(p->color->norm);
 		shader.setFlash(Vec4());
