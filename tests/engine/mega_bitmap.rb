@@ -606,17 +606,20 @@ check_paged('Tilemap draws directly from pages when tileset exceeds atlas capaci
   EngineTest.bitmap(256, tileset_h) do |tileset|
     last_row = (tileset_h / 32) - 1
     tileset.fill_rect(0, 0, 32, 32, RED)
+    tileset.fill_rect(0, 30 * 32, 32, 32, RED)
     tileset.fill_rect(0, last_row * 32, 32, 32, BLUE)
     tileset.fill_rect(32, last_row * 32, 32, 32, GREEN)
 
     EngineTest.owning(Tilemap.new) do |tilemap|
       tilemap.tileset = tileset
+      high_y_tile = 384 + (30 * 8)
       ground_far = 384 + (last_row * 8)
       zlayer_far = ground_far + 1
       map_data = Table.new(4, 4, 3)
       map_data[0, 0, 0] = 384
       map_data[1, 0, 0] = ground_far
       map_data[2, 0, 0] = zlayer_far
+      map_data[3, 0, 0] = high_y_tile
       tilemap.map_data = map_data
       priorities = Table.new(zlayer_far + 8)
       priorities[zlayer_far] = 1
@@ -626,6 +629,12 @@ check_paged('Tilemap draws directly from pages when tileset exceeds atlas capaci
         EngineTest.assert_pixel(snap, [16, 16], RED_PIXEL, 'direct page 0 tile')
         EngineTest.assert_pixel(snap, [48, 16], BLUE_PIXEL, 'direct far-page ground tile')
         EngineTest.assert_pixel(snap, [80, 16], GREEN_PIXEL, 'direct far-page zlayer tile')
+      end
+
+      tilemap.tone = Tone.new(0, 255, 0, 0)
+      Graphics.update
+      EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+        EngineTest.assert_pixel(snap, [112, 16], [255, 255, 0, 255], 'direct effect tile at y >= 928')
       end
     end
   end

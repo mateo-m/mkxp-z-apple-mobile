@@ -1147,15 +1147,14 @@ struct TilemapPrivate
 					continue;
 				if (hasEffect)
 				{
-					TilemapShader &tilemapShader = shState->shaders().tilemap;
-					tilemapShader.bind();
-					tilemapShader.applyViewportProj();
-					tilemapShader.setTone(tone->norm);
-					tilemapShader.setColor(color->norm);
-					tilemapShader.setOpacity(opacity.norm);
-					tilemapShader.setAniIndex(0);
-					tilemapShader.setATFrames(atlas.shaderATFrames);
-					shader = &tilemapShader;
+					PlaneShader &planeShader = shState->shaders().plane;
+					planeShader.bind();
+					planeShader.applyViewportProj();
+					planeShader.setTone(tone->norm);
+					planeShader.setColor(color->norm);
+					planeShader.setFlash(Vec4());
+					planeShader.setOpacity(opacity.norm);
+					shader = &planeShader;
 				}
 				else
 				{
