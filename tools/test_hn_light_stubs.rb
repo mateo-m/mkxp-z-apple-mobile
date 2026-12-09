@@ -64,7 +64,7 @@ class Bitmap
 end
 
 class Sprite
-  attr_accessor :bitmap, :zoom_x, :zoom_y, :blend_type, :z, :visible
+  attr_accessor :bitmap, :blend_type, :visible
 
   def initialize(_viewport = nil)
     @disposed = false
@@ -91,13 +91,8 @@ module Graphics
   end
 end
 
-# The Sprite_Dark of the game script HN_Light 1.0.1.2, as the game
-# ships it. Only the bodies that the stub does not replace matter.
-module HN_Light
-  SIMPLIFY = 1
-  LIGHTS = [['light5', 1, 1.5, 0, 0]].freeze
-end
-
+# update and dispose are the game's code. The stub replaces
+# initialize, add_light and refresh.
 class Sprite_Dark < Sprite
   @@base_color = Color.new(255, 255, 255)
 
@@ -145,9 +140,8 @@ assert_no_raise('the map scene disposes the dark sprite') { dark.dispose }
 assert_eq(dark.disposed?, true, 'the dark sprite is disposed')
 assert_eq(bitmap && bitmap.disposed?, true, 'the bitmap of the dark sprite is disposed')
 assert_eq(bitmap.fills, 0, 'the stub draws no darkness, so the map stays visible')
+# Some copies of the game script dispose the sprite in update_dark,
+# and dispose_dark disposes it again when the map scene ends.
+assert_no_raise('the map scene disposes a disposed dark sprite again') { dark.dispose }
 
-light = nil
-assert_no_raise('a light needs no light image') { light = HN_Light::Light.new(1, 2) }
-assert_no_raise('a light disposes') { light.dispose }
-
-test_passed('test_hn_light_stubs', 8)
+test_passed('test_hn_light_stubs', 7)

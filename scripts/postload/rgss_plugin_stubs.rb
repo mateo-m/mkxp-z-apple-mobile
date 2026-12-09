@@ -233,13 +233,11 @@ rescue StandardError
 end
 
 # --- HN_Light / Sprite_Dark inert shells ---
-# Hime's HN_Light dynamic-lighting plugin builds per-pixel light
-# textures via tktk_bitmap's native blend_blt, which we already
-# no-op above. Provide an empty Light class so any `HN_Light::Light.new`
-# call returns a harmless object with the attr_readers the plugin
-# expects, and stub Sprite_Dark with a real Sprite subclass so
-# `<<` / refresh / dispose calls forwarded by map scenes don't
-# explode. The result is "no lighting effect" rather than a crash.
+# HN_Light draws its darkness with tktk_bitmap's blend_blt, which
+# does nothing here (see above), and loads light images from
+# Graphics/Pictures. These stubs replace the methods of the game's
+# Light and Sprite_Dark that need them. The map then shows no
+# darkness.
 module HN_Light
   class Light
     attr_reader :bitmap, :cells, :width, :height, :ox, :oy
@@ -256,8 +254,6 @@ begin
       # The game's own Sprite_Dark#dispose stays and disposes the
       # bitmap. A blank 1x1 bitmap draws nothing.
       self.bitmap = Bitmap.new(1, 1)
-      @width  = Graphics.width
-      @height = Graphics.height
       @light_cache = {}
     end
 
