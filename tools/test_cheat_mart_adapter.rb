@@ -74,5 +74,6 @@ assert_eq(adapter.getDisplayName(:POTION), 'name of POTION', 'the cheat adapter 
 assert_eq(adapter.showQuantity?(:POTION), true, 'the cheat adapter shows the quantity')
 assert_eq(adapter.getPrice(:POTION), 0, 'the cheat adapter gives each item for free')
 assert_eq(adapter.getPrice(:POTION, true), 0, 'the cheat adapter sells each item for nothing')
+assert_eq(adapter.getPrice(:POTION, false, 26, 3), 0, 'the cheat adapter gives a discounted stack for free')
 
-test_passed('test_cheat_mart_adapter', 4)
+test_passed('test_cheat_mart_adapter', 5)
