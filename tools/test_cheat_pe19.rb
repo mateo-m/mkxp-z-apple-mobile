@@ -58,11 +58,13 @@ class PokemonMartScene
 end
 
 $marts = []
+$currencies = []
 
 class PokemonMartScreen
   def pbBuyScreen
     @scene.pbStartBuyScene(@stock, @adapter)
     $marts << @stock
+    $currencies << $currency
   end
 end
 
@@ -111,6 +113,8 @@ pokemon = Pokemon.new
 $Trainer = Trainer.new(0, [pokemon])
 assert_eq(choose(0), -1, 'Get Items with a player closes the menu after the mart')
 assert_eq($marts, [[1]], 'Get Items with a player opens the mart with every named item')
+# Another plugin of the game can use this global.
+assert_eq($currencies, [nil], 'Get Items in a game without Poke Market leaves $currency')
 choose(1)
 assert_eq(pokemon.healed, true, 'Heal Party heals the party of $Trainer')
 
@@ -131,4 +135,4 @@ assert_eq($marts, [[1]], 'Get Items with $player opens the mart with every named
 choose(1)
 assert_eq(pokemon.healed, true, 'Heal Party heals the party of $player')
 
-test_passed('test_cheat_pe19', 9)
+test_passed('test_cheat_pe19', 10)
