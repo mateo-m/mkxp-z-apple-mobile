@@ -6,6 +6,7 @@
 #
 # The tests compile src/display/movie.cpp and link the static SDL of a
 # macosx dependency tree, so the audio thread and its lock are real.
+# AddressSanitizer stops the run at a use of freed memory.
 #
 # Usage:
 #   tools/run-movie-tests.sh [--deps DIR]
@@ -38,7 +39,7 @@ do
     esac
 done
 
-c++ -std=c++17 -g -O0 \
+c++ -std=c++17 -g -O0 -fsanitize=address \
     -DMKXPZ_MOBILE=0 -DTEST_SUITE='"movie"' \
     -I"$ENGINE/src" -I"$ENGINE/src/util" -I"$ENGINE/src/audio" \
     -I"$ENGINE/src/display" -I"$ENGINE/src/etc" -I"$ENGINE/src/filesystem" \
@@ -52,7 +53,7 @@ c++ -std=c++17 -g -O0 \
     "$DEPS/lib/libSDL2.a" \
     -liconv \
     -framework AudioToolbox -framework AVFoundation -framework Carbon \
-    -framework Cocoa -framework CoreAudio -framework CoreFoundation \
+    -framework Cocoa -framework CoreAudio \
     -framework CoreHaptics -framework CoreVideo -framework ForceFeedback \
     -framework GameController -framework IOKit -framework Metal \
     -framework QuartzCore ||

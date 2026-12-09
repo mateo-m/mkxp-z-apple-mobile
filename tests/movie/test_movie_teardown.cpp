@@ -2,13 +2,9 @@
 // Copyright (C) 2026 Mateo M. Additional terms apply: see ADDITIONAL-TERMS.md.
 
 /*
-** Tests for the teardown of src/display/movie.cpp. The movie runs on
-** the real SDL threads and locks, with a fake decoder, a fake OpenAL,
-** and fake engine objects.
-**
-** The fake OpenAL never reports a played buffer, so the audio thread
-** keeps the packets that it did not play in the queue until the movie
-** ends.
+** Unless a case lets the buffers play, the fake OpenAL never reports a
+** played buffer. Then the audio thread keeps the packets that it did
+** not play in the queue until the movie ends.
 */
 
 #include "harness.h"
@@ -18,6 +14,8 @@
 #include "display/movie.h"
 #include "input/input.h"
 #include "sharedstate.h"
+
+#include <sanitizer/asan_interface.h>
 
 #include <cstdlib>
 #include <deque>
@@ -33,17 +31,19 @@ struct THEORAPLAY_Decoder
 
 namespace {
 
-/* The packets stay allocated until the case ends. So a packet that
- * the movie frees two times shows in the count, not as a crash. */
+/* The packets stay allocated until the case ends, so a second free
+ * shows in the count, not as a crash. A freed packet is poisoned, so
+ * a read after the free stops the run. */
 std::mutex packetLock;
 std::map<const THEORAPLAY_AudioPacket *, int> packetFrees;
 std::vector<THEORAPLAY_AudioPacket *> packets;
 
 THEORAPLAY_Decoder *nextDecoder = nullptr;
+bool buffersPlay = false;
 bool skipAfterFirstFrame = false;
 int framesShown = 0;
 
-THEORAPLAY_Decoder *makeDecoder(int videoFrames, int audioPackets)
+THEORAPLAY_Decoder *makeDecoder(int videoFrames, int audioPackets, int packetFrames)
 {
     THEORAPLAY_Decoder *decoder = new THEORAPLAY_Decoder;
     for (int i = 0; i < videoFrames; ++i) {
@@ -56,13 +56,11 @@ THEORAPLAY_Decoder *makeDecoder(int videoFrames, int audioPackets)
     }
     for (int i = 0; i < audioPackets; ++i) {
         THEORAPLAY_AudioPacket *packet = new THEORAPLAY_AudioPacket{};
-        packet->playms = i * 1000;
+        packet->playms = i * 1000 * packetFrames / 44100;
         packet->channels = 2;
         packet->freq = 44100;
-        /* More samples than the three stream buffers of the audio
-         * thread take, so no packet leaves the queue during play. */
-        packet->frames = 44100;
-        packet->samples = new float[44100 * 2]{};
+        packet->frames = packetFrames;
+        packet->samples = new float[packetFrames * 2]{};
         decoder->audio.push_back(packet);
         packets.push_back(packet);
         packetFrees[packet] = 0;
@@ -73,6 +71,7 @@ THEORAPLAY_Decoder *makeDecoder(int videoFrames, int audioPackets)
 void releasePackets()
 {
     for (THEORAPLAY_AudioPacket *packet : packets) {
+        ASAN_UNPOISON_MEMORY_REGION(packet, sizeof *packet);
         delete[] packet->samples;
         delete packet;
     }
@@ -80,16 +79,20 @@ void releasePackets()
     packetFrees.clear();
 }
 
-void playMovie(int videoFrames, int audioPackets, bool skip)
+/* A packet of one second holds more samples than the three stream
+ * buffers of the audio thread take, so no packet leaves the queue
+ * while the buffers do not play. */
+void playMovie(int videoFrames, int audioPackets, bool skip, int packetFrames = 44100)
 {
     skipAfterFirstFrame = skip;
     framesShown = 0;
 
-    nextDecoder = makeDecoder(videoFrames, audioPackets);
+    nextDecoder = makeDecoder(videoFrames, audioPackets, packetFrames);
 
     Movie *movie = new Movie(skip);
     CHECK(movie->preparePlayback());
     movie->play(1.0f);
+    CHECK(movie->audio == nullptr);
     delete movie;
 }
 
@@ -150,6 +153,7 @@ void THEORAPLAY_freeAudio(const THEORAPLAY_AudioPacket *packet)
 {
     std::lock_guard<std::mutex> guard(packetLock);
     ++packetFrees[packet];
+    ASAN_POISON_MEMORY_REGION(packet, sizeof *packet);
 }
 
 const THEORAPLAY_VideoFrame *THEORAPLAY_getVideo(THEORAPLAY_Decoder *decoder)
@@ -192,7 +196,10 @@ void alSourceStop(ALuint) AL_API_NOEXCEPT {}
 
 void alGetSourcei(ALuint, ALenum param, ALint *value) AL_API_NOEXCEPT
 {
-    *value = (param == AL_SOURCE_STATE) ? AL_PLAYING : 0;
+    if (param == AL_SOURCE_STATE)
+        *value = AL_PLAYING;
+    else
+        *value = buffersPlay ? 1 : 0;
 }
 
 } // extern "C"
@@ -219,14 +226,14 @@ void Bitmap::replaceRaw(void *, int) {}
 
 /* --- Cases --- */
 
-TEST(movie_skip_with_one_queued_packet_frees_it_once)
+TEST(movie_skip_with_one_audio_packet_frees_it_once)
 {
     playMovie(40, 1, true);
     checkEachPacketFreedOnce();
     releasePackets();
 }
 
-TEST(movie_skip_with_two_queued_packets_frees_each_once)
+TEST(movie_skip_with_two_audio_packets_frees_each_once)
 {
     playMovie(40, 2, true);
     checkEachPacketFreedOnce();
@@ -238,4 +245,17 @@ TEST(movie_end_with_many_queued_packets_frees_each_once)
     playMovie(3, 5, false);
     checkEachPacketFreedOnce();
     releasePackets();
+}
+
+/* The audio thread frees the packets that it plays, so the teardown
+ * and the thread must not both use the queue. */
+TEST(movie_skip_while_the_audio_plays_frees_each_packet_once)
+{
+    buffersPlay = true;
+    for (int i = 0; i < 50; ++i) {
+        playMovie(3 + i % 5, 200 + i, i % 2 == 0, 300);
+        checkEachPacketFreedOnce();
+        releasePackets();
+    }
+    buffersPlay = false;
 }
