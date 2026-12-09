@@ -53,22 +53,21 @@ Movie::Movie(bool skippable_)
 Movie::~Movie()
 {
     if (hasAudio) {
-        if (audioQueueTail) {
-            THEORAPLAY_freeAudio(audioQueueTail->audio);
-            audioQueueTail = nullptr;
-        }
-        if (audioQueueHead) {
-            THEORAPLAY_freeAudio(audioQueueHead->audio);
-            audioQueueHead = nullptr;
-        }
-        if (audioMutex) {
-            SDL_DestroyMutex(audioMutex);
-            audioMutex = nullptr;
-        }
         audioThreadTermReq.set();
         if (audioThread) {
             SDL_WaitThread(audioThread, 0);
             audioThread = nullptr;
+        }
+        while (audioQueueHead) {
+            volatile AudioQueue *next = audioQueueHead->next;
+            THEORAPLAY_freeAudio(audioQueueHead->audio);
+            free((void *) audioQueueHead);
+            audioQueueHead = next;
+        }
+        audioQueueTail = nullptr;
+        if (audioMutex) {
+            SDL_DestroyMutex(audioMutex);
+            audioMutex = nullptr;
         }
         if (audioSource) {
             alSourceStop(audioSource);
