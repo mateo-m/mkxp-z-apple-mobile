@@ -202,8 +202,10 @@ void Movie::queueAudioPacket(const THEORAPLAY_AudioPacket *audio) {
 void Movie::bufferMovieAudio(THEORAPLAY_Decoder *decoder, const Uint32 now) {
     const THEORAPLAY_AudioPacket *audio;
     while ((audio = THEORAPLAY_getAudio(decoder)) != NULL) {
+        /* The audio thread can free the packet once it is in the queue. */
+        const unsigned int playms = audio->playms;
         queueAudioPacket(audio);
-        if (audio->playms >= now + AUDIO_BUFFER_LEN_MS) {
+        if (playms >= now + AUDIO_BUFFER_LEN_MS) {
             break;
         }
     }
