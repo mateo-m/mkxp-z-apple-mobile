@@ -76,4 +76,30 @@ assert_eq(M5Round20141210::Z, IOS::NullStub, 'a missing constant in code is the 
 assert_eq(Berka::NetErrorErr.ancestors.include?(StandardError), true,
           'a missing Error name in code is an error class')
 
-test_passed('test_const_get', 12)
+# The engine names each section "NNN:Name" when it evals it, and the
+# error alert names the script of the first backtrace frame.
+$RGSS_SCRIPTS = [
+  [0, 'Skipped', '', "class SkippedWrapper\nend\nZ = 0\n"],
+  [0, 'Caller', '', ''],
+  [0, 'Later', '', "class LaterScene\nend\n"]
+]
+
+def run_section(index, code)
+  # rubocop:disable Security/Eval -- the engine evals each section the same way
+  eval(code, TOPLEVEL_BINDING, "#{index.to_s.rjust(3, '0')}:#{$RGSS_SCRIPTS[index][1]}", 1)
+  # rubocop:enable Security/Eval
+end
+
+assert_eq(run_section(1, 'Object.const_get(:SkippedWrapper)'), IOS::NullStub,
+          'a class from a section that already ran and failed stays a stub')
+assert_eq(run_section(1, 'begin; Object.const_get(:LaterScene); rescue NameError; :missing; end'), :missing,
+          'a class from a later section raises NameError')
+assert_eq(run_section(1, 'M5Round20141210.const_get(:Z) rescue nil'), nil,
+          'a setting that a section assigns at column 0 still raises NameError')
+frame = run_section(1, "begin\n  M5Round20141210.const_get(:Z)\nrescue NameError => e\n  e.backtrace[0]\nend")
+assert_eq(frame[0, 11], '001:Caller:', 'the first frame of the error is the game script')
+module PBItems; end
+frame = run_section(1, "begin\n  PBItems::NOPE\nrescue NameError => e\n  e.backtrace[0]\nend")
+assert_eq(frame[0, 11], '001:Caller:', 'the first frame of a PB* table miss is the game script')
+
+test_passed('test_const_get', 17)

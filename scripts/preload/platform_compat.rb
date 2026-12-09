@@ -399,9 +399,12 @@ end
 # Win32-only library scripts (RGSS Linker, FMODEX, network loaders, etc.)
 # reference constants that never get defined on iOS because DLL loading is a
 # no-op (see win32_wrap.rb). Instead of adding per-library stubs, hook
-# Module#const_missing so any undefined constant - top-level OR nested
+# Module#const_missing so an undefined constant - top-level OR nested
 # inside a partially-defined module like Berka::NetErrorErr - resolves to
-# a safe stub rather than raising NameError.
+# a safe stub rather than raising NameError. The hook raises NameError,
+# as Windows does, for a `const_get` of a name that no game section
+# declares as a class or a module, for a PB* data table, and for a game constant whose section
+# has not run yet.
 #
 # Two kinds of stubs are returned:
 #
@@ -516,6 +519,7 @@ module IOS
 
     @game_constant_sections_for = scripts
     @game_constant_sections = {}
+    @game_classes = {}
     return @game_constant_sections unless scripts.is_a?(Array)
 
     scripts.each_with_index do |script, index|
@@ -525,9 +529,16 @@ module IOS
       code = code.dup.force_encoding('BINARY') if code.respond_to?(:force_encoding)
       code.scan(TOP_LEVEL_CONSTANT_RE) do |declared, assigned|
         @game_constant_sections[declared || assigned] ||= index
+        @game_classes[declared] = true if declared
       end
     end
     @game_constant_sections
+  end
+
+  # Class and module names that a section declares at column 0.
+  def self.game_class?(name)
+    game_constant_sections
+    @game_classes.key?(name.to_s)
   end
 
   # The section that the engine evals now: the outermost frame named
@@ -570,8 +581,8 @@ class Module
   # Windows raises NameError when a script asks for a missing constant
   # by name, and games rescue it to read optional settings. The
   # miaowm5 scripts of BLACK SOULS II do `config.const_get(key) rescue
-  # nil`, then add 200 to a window z. A Win32 library that the stub
-  # stands in for is named in code, not through const_get.
+  # nil`. A Win32 library that the stub stands in for is named in
+  # code, not through const_get.
   def const_get(*args)
     outer = Thread.current[:mkxp_const_get]
     Thread.current[:mkxp_const_get] = true
@@ -580,21 +591,28 @@ class Module
     Thread.current[:mkxp_const_get] = outer
   end
 
+  # The error alert names the script of the first frame.
+  def _mkxp_raise_name_error(name)
+    _mkxp_orig_const_missing(name)
+  rescue NameError => e
+    MKXPMarshalTrace.trim_backtrace(e)
+    raise e
+  end
+  private :_mkxp_raise_name_error
+
   def const_missing(name)
     return _mkxp_orig_const_missing(name) unless Object.const_defined?(:IOS)
-    return _mkxp_orig_const_missing(name) if Thread.current[:mkxp_const_get]
-    return _mkxp_orig_const_missing(name) if ::IOS.game_constant_not_loaded_yet?(name)
+    return _mkxp_raise_name_error(name) if ::IOS.game_constant_not_loaded_yet?(name)
+    # A section that failed on iOS leaves out a class that Windows has.
+    return _mkxp_raise_name_error(name) if Thread.current[:mkxp_const_get] && !::IOS.game_class?(name)
 
     # Pokemon Essentials keeps its data tables in PB* classes
-    # (PBItems, PBSpecies, PBMoves, ...). Games probe these tables
-    # for optional entries with `const_get(...) rescue nil` and treat
-    # the NameError as the "entry is absent" signal. A stub does not
-    # raise, so the probe would hand a Class to game code that
-    # expects an Integer id. Empyrean does exactly this for optional
-    # *_CARD items and then crashes on `card < 2000`. No Win32
-    # library lives in a PB* namespace, so let these lookups raise
-    # as they do on Windows.
-    return _mkxp_orig_const_missing(name) if self.name.to_s =~ ::IOS::PB_DATA_TABLE_RE
+    # (PBItems, PBSpecies, PBMoves, ...). A stub for an absent entry
+    # hands a Class to game code that expects an Integer id. Empyrean
+    # reads optional *_CARD items and crashes on `card < 2000`. No
+    # Win32 library lives in a PB* namespace, so let these lookups
+    # raise as they do on Windows.
+    return _mkxp_raise_name_error(name) if self.name.to_s =~ ::IOS::PB_DATA_TABLE_RE
 
     if name.to_s =~ ::IOS::ERROR_SUFFIX_RE
       key = [self, name]
