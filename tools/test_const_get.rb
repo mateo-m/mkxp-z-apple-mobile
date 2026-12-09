@@ -76,6 +76,16 @@ assert_eq(M5Round20141210::Z, IOS::NullStub, 'a missing constant in code is the 
 assert_eq(Berka::NetErrorErr.ancestors.include?(StandardError), true,
           'a missing Error name in code is an error class')
 
+# A game const_missing runs inside the const_get call that asks for
+# the name. A library that it names in code is still the stub.
+module LazyLibrary
+  def self.const_missing(_name)
+    ::FmodEx::System
+  end
+end
+assert_eq(LazyLibrary.const_get(:Loaded), IOS::NullStub,
+          'a library in code inside a game const_missing is the stub')
+
 # The engine names each section "NNN:Name" when it evals it, and the
 # error alert names the script of the first backtrace frame.
 $RGSS_SCRIPTS = [
@@ -98,8 +108,12 @@ assert_eq(run_section(1, 'M5Round20141210.const_get(:Z) rescue nil'), nil,
           'a setting that a section assigns at column 0 still raises NameError')
 frame = run_section(1, "begin\n  M5Round20141210.const_get(:Z)\nrescue NameError => e\n  e.backtrace[0]\nend")
 assert_eq(frame[0, 11], '001:Caller:', 'the first frame of the error is the game script')
+frame = run_section(1, "begin\n  Object.const_get('bad name')\nrescue NameError => e\n  e.backtrace[0]\nend")
+assert_eq(frame[0, 11], '001:Caller:', 'the first frame of a bad name error is the game script')
+assert_eq(run_section(1, 'begin; M5Round20141210.const_get(:SkippedWrapper, false); rescue NameError; :missing; end'),
+          :missing, 'a top-level class does not resolve inside a module without the ancestors')
 module PBItems; end
 frame = run_section(1, "begin\n  PBItems::NOPE\nrescue NameError => e\n  e.backtrace[0]\nend")
 assert_eq(frame[0, 11], '001:Caller:', 'the first frame of a PB* table miss is the game script')
 
-test_passed('test_const_get', 17)
+test_passed('test_const_get', 20)

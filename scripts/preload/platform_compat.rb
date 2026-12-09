@@ -403,8 +403,8 @@ end
 # inside a partially-defined module like Berka::NetErrorErr - resolves to
 # a safe stub rather than raising NameError. The hook raises NameError,
 # as Windows does, for a `const_get` of a name that no game section
-# declares as a class or a module, for a PB* data table, and for a game constant whose section
-# has not run yet.
+# declares as a class or a module, for a PB* data table, and for a
+# game constant whose section has not run yet.
 #
 # Two kinds of stubs are returned:
 #
@@ -583,10 +583,18 @@ class Module
   # miaowm5 scripts of BLACK SOULS II do `config.const_get(key) rescue
   # nil`. A Win32 library that the stub stands in for is named in
   # code, not through const_get.
-  def const_get(*args)
+  # A game const_missing or an autoload can run inside the call. Only
+  # the names of the path that the script asks for raise.
+  def const_get(name, *rest)
     outer = Thread.current[:mkxp_const_get]
-    Thread.current[:mkxp_const_get] = true
-    _mkxp_orig_const_get(*args)
+    names = name.to_s.split('::')
+    # Only the first name of the path, with ancestors, reaches a
+    # top-level game class.
+    Thread.current[:mkxp_const_get] = [names, rest.first == false ? nil : names.first]
+    _mkxp_orig_const_get(name, *rest)
+  rescue Exception => e # rubocop:disable Lint/RescueException
+    MKXPMarshalTrace.trim_backtrace(e)
+    raise e
   ensure
     Thread.current[:mkxp_const_get] = outer
   end
@@ -604,7 +612,10 @@ class Module
     return _mkxp_orig_const_missing(name) unless Object.const_defined?(:IOS)
     return _mkxp_raise_name_error(name) if ::IOS.game_constant_not_loaded_yet?(name)
     # A section that failed on iOS leaves out a class that Windows has.
-    return _mkxp_raise_name_error(name) if Thread.current[:mkxp_const_get] && !::IOS.game_class?(name)
+    names, top_level = Thread.current[:mkxp_const_get]
+    if names && names.include?(name.to_s)
+      return _mkxp_raise_name_error(name) unless name.to_s == top_level && ::IOS.game_class?(name)
+    end
 
     # Pokemon Essentials keeps its data tables in PB* classes
     # (PBItems, PBSpecies, PBMoves, ...). A stub for an absent entry
