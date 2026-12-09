@@ -608,14 +608,19 @@ class Module
   end
   private :_mkxp_raise_name_error
 
+  # A section that failed on iOS leaves out a class that Windows has.
+  def _mkxp_asked_by_const_get?(name)
+    names, top_level = Thread.current[:mkxp_const_get]
+    return false unless names && names.include?(name.to_s)
+
+    !(name.to_s == top_level && ::IOS.game_class?(name))
+  end
+  private :_mkxp_asked_by_const_get?
+
   def const_missing(name)
     return _mkxp_orig_const_missing(name) unless Object.const_defined?(:IOS)
     return _mkxp_raise_name_error(name) if ::IOS.game_constant_not_loaded_yet?(name)
-    # A section that failed on iOS leaves out a class that Windows has.
-    names, top_level = Thread.current[:mkxp_const_get]
-    if names && names.include?(name.to_s)
-      return _mkxp_raise_name_error(name) unless name.to_s == top_level && ::IOS.game_class?(name)
-    end
+    return _mkxp_raise_name_error(name) if _mkxp_asked_by_const_get?(name)
 
     # Pokemon Essentials keeps its data tables in PB* classes
     # (PBItems, PBSpecies, PBMoves, ...). A stub for an absent entry

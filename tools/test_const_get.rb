@@ -110,8 +110,9 @@ frame = run_section(1, "begin\n  M5Round20141210.const_get(:Z)\nrescue NameError
 assert_eq(frame[0, 11], '001:Caller:', 'the first frame of the error is the game script')
 frame = run_section(1, "begin\n  Object.const_get('bad name')\nrescue NameError => e\n  e.backtrace[0]\nend")
 assert_eq(frame[0, 11], '001:Caller:', 'the first frame of a bad name error is the game script')
-assert_eq(run_section(1, 'begin; M5Round20141210.const_get(:SkippedWrapper, false); rescue NameError; :missing; end'),
-          :missing, 'a top-level class does not resolve inside a module without the ancestors')
+no_ancestors = 'begin; M5Round20141210.const_get(:SkippedWrapper, false); rescue NameError; :missing; end'
+assert_eq(run_section(1, no_ancestors), :missing,
+          'a top-level class does not resolve inside a module without the ancestors')
 module PBItems; end
 frame = run_section(1, "begin\n  PBItems::NOPE\nrescue NameError => e\n  e.backtrace[0]\nend")
 assert_eq(frame[0, 11], '001:Caller:', 'the first frame of a PB* table miss is the game script')
