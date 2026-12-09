@@ -253,6 +253,9 @@ begin
   class Sprite_Dark < Sprite
     def initialize(viewport = nil)
       super
+      # The game's own Sprite_Dark#dispose stays and disposes the
+      # bitmap. A blank 1x1 bitmap draws nothing.
+      self.bitmap = Bitmap.new(1, 1)
       @width  = Graphics.width
       @height = Graphics.height
       @light_cache = {}
