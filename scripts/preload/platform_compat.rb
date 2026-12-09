@@ -626,18 +626,16 @@ class Module
   end
   private :_mkxp_asked_by_const_get?
 
+  # The walk reads only defined constants, so a game const_missing
+  # does not run again.
   def _mkxp_const_get_position(receiver, names, inherit, name)
-    names.each_index do |index|
-      next unless names[index] == name
-      return index if index.zero? && equal?(receiver)
-      next if index.zero?
+    owner = receiver
+    names.each_with_index do |part, index|
+      return index if part == name && equal?(owner)
+      break if index == names.size - 1
+      return nil unless owner.is_a?(::Module) && owner.const_defined?(part, inherit)
 
-      owner = begin
-        receiver._mkxp_orig_const_get(names[0, index].join('::'), inherit)
-      rescue NameError
-        nil
-      end
-      return index if equal?(owner)
+      owner = owner._mkxp_orig_const_get(part, inherit)
     end
     nil
   end

@@ -87,6 +87,8 @@ assert_eq(LazyLibrary.const_get(:Loaded), IOS::NullStub,
           'a library in code inside a game const_missing is the stub')
 assert_eq(LazyLibrary.const_get(:FmodEx), IOS::NullStub,
           'a library in code that has the name the call asks for is the stub')
+assert_eq(LazyLibrary.const_get('Loaded::FmodEx'), IOS::NullStub,
+          'a path through a game const_missing is the stub')
 
 # The engine names each section "NNN:Name" when it evals it, and the
 # error alert names the script of the first backtrace frame.
@@ -126,4 +128,4 @@ module PBItems; end
 frame = run_section(1, "begin\n  PBItems::NOPE\nrescue NameError => e\n  e.backtrace[0]\nend")
 assert_eq(frame[0, 11], '001:Caller:', 'the first frame of a PB* table miss is the game script')
 
-test_passed('test_const_get', 24)
+test_passed('test_const_get', 25)
