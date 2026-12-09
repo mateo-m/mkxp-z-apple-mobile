@@ -582,15 +582,18 @@ class Module
   # by name, and games rescue it to read optional settings. The
   # miaowm5 scripts of BLACK SOULS II do `config.const_get(key) rescue
   # nil`. A Win32 library that the stub stands in for is named in
-  # code, not through const_get.
-  # A game const_missing or an autoload can run inside the call. Only
-  # the names of the path that the script asks for raise.
+  # code, not through const_get. A game const_missing or an autoload
+  # can run inside the call, so the hook matches each miss to the
+  # module and the path part that this call looks in.
   def const_get(name, *rest)
     outer = Thread.current[:mkxp_const_get]
-    names = name.to_s.split('::')
-    # Only the first name of the path, with ancestors, reaches a
-    # top-level game class.
-    Thread.current[:mkxp_const_get] = [names, rest.first == false ? nil : names.first]
+    path = name.to_s
+    receiver = self
+    if path[0, 2] == '::'
+      receiver = ::Object
+      path = path[2..-1]
+    end
+    Thread.current[:mkxp_const_get] = [receiver, path.split('::'), rest.first != false]
     _mkxp_orig_const_get(name, *rest)
   rescue Exception => e # rubocop:disable Lint/RescueException
     MKXPMarshalTrace.trim_backtrace(e)
@@ -609,13 +612,36 @@ class Module
   private :_mkxp_raise_name_error
 
   # A section that failed on iOS leaves out a class that Windows has.
+  # Ruby looks in Object for the first part of a path, and for a later
+  # part only when the module before it is Object.
   def _mkxp_asked_by_const_get?(name)
-    names, top_level = Thread.current[:mkxp_const_get]
-    return false unless names && names.include?(name.to_s)
+    receiver, names, inherit = Thread.current[:mkxp_const_get]
+    return false unless receiver
 
-    !(name.to_s == top_level && ::IOS.game_class?(name))
+    position = _mkxp_const_get_position(receiver, names, inherit, name.to_s)
+    return false unless position
+
+    reaches_top_level = equal?(::Object) || (position.zero? && inherit)
+    !(reaches_top_level && ::IOS.game_class?(name))
   end
   private :_mkxp_asked_by_const_get?
+
+  def _mkxp_const_get_position(receiver, names, inherit, name)
+    names.each_index do |index|
+      next unless names[index] == name
+      return index if index.zero? && equal?(receiver)
+      next if index.zero?
+
+      owner = begin
+        receiver._mkxp_orig_const_get(names[0, index].join('::'), inherit)
+      rescue NameError
+        nil
+      end
+      return index if equal?(owner)
+    end
+    nil
+  end
+  private :_mkxp_const_get_position
 
   def const_missing(name)
     return _mkxp_orig_const_missing(name) unless Object.const_defined?(:IOS)

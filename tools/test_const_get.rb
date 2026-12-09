@@ -85,11 +85,13 @@ module LazyLibrary
 end
 assert_eq(LazyLibrary.const_get(:Loaded), IOS::NullStub,
           'a library in code inside a game const_missing is the stub')
+assert_eq(LazyLibrary.const_get(:FmodEx), IOS::NullStub,
+          'a library in code that has the name the call asks for is the stub')
 
 # The engine names each section "NNN:Name" when it evals it, and the
 # error alert names the script of the first backtrace frame.
 $RGSS_SCRIPTS = [
-  [0, 'Skipped', '', "class SkippedWrapper\nend\nZ = 0\n"],
+  [0, 'Skipped', '', "class SkippedWrapper\nend\nmodule KnownNamespace\nend\nZ = 0\n"],
   [0, 'Caller', '', ''],
   [0, 'Later', '', "class LaterScene\nend\n"]
 ]
@@ -113,8 +115,15 @@ assert_eq(frame[0, 11], '001:Caller:', 'the first frame of a bad name error is t
 no_ancestors = 'begin; M5Round20141210.const_get(:SkippedWrapper, false); rescue NameError; :missing; end'
 assert_eq(run_section(1, no_ancestors), :missing,
           'a top-level class does not resolve inside a module without the ancestors')
+assert_eq(run_section(1, 'Object.const_get(:SkippedWrapper, false)'), IOS::NullStub,
+          'a class from a failed section stays a stub in Object without the ancestors')
+assert_eq(run_section(1, "M5Round20141210.const_get('::SkippedWrapper')"), IOS::NullStub,
+          'a class from a failed section stays a stub in a path that starts at the top')
+module KnownNamespace; end
+assert_eq(name_error_of { Object.const_get('KnownNamespace::KnownNamespace') }, :name_error,
+          'a later part of a path that only shares the name of a game class raises NameError')
 module PBItems; end
 frame = run_section(1, "begin\n  PBItems::NOPE\nrescue NameError => e\n  e.backtrace[0]\nend")
 assert_eq(frame[0, 11], '001:Caller:', 'the first frame of a PB* table miss is the game script')
 
-test_passed('test_const_get', 20)
+test_passed('test_const_get', 24)
