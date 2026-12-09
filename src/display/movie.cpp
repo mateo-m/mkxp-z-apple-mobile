@@ -317,19 +317,18 @@ void Movie::play(float volume)
             video = THEORAPLAY_getVideo(decoder);
         }
 
-        if (hasAudio) {
+        if (hasAudio && !openedAudio) {
             if (!audio) {
                 audio = THEORAPLAY_getAudio(decoder);
             }
 
-            if (audio && !openedAudio) {
+            if (audio) {
                 if(!startAudio(volume)){
                     Debug() << "Error opening movie audio!";
                     break;
                 }
                 openedAudio = true;
             }
-
         }
 
         if (video && (video->playms <= now)) {
