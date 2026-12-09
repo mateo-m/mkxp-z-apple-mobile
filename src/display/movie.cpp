@@ -53,22 +53,21 @@ Movie::Movie(bool skippable_)
 Movie::~Movie()
 {
     if (hasAudio) {
-        if (audioQueueTail) {
-            THEORAPLAY_freeAudio(audioQueueTail->audio);
-            audioQueueTail = nullptr;
-        }
-        if (audioQueueHead) {
-            THEORAPLAY_freeAudio(audioQueueHead->audio);
-            audioQueueHead = nullptr;
-        }
-        if (audioMutex) {
-            SDL_DestroyMutex(audioMutex);
-            audioMutex = nullptr;
-        }
         audioThreadTermReq.set();
         if (audioThread) {
             SDL_WaitThread(audioThread, 0);
             audioThread = nullptr;
+        }
+        while (audioQueueHead) {
+            volatile AudioQueue *next = audioQueueHead->next;
+            THEORAPLAY_freeAudio(audioQueueHead->audio);
+            free((void *) audioQueueHead);
+            audioQueueHead = next;
+        }
+        audioQueueTail = nullptr;
+        if (audioMutex) {
+            SDL_DestroyMutex(audioMutex);
+            audioMutex = nullptr;
         }
         if (audioSource) {
             alSourceStop(audioSource);
@@ -159,8 +158,7 @@ bool Movie::preparePlayback()
         SDL_Delay(VIDEO_DELAY);
     }
 
-    audio = NULL;
-    if (hasAudio) {
+    if (hasAudio && !audio) {
         while ((audio = THEORAPLAY_getAudio(decoder)) == NULL && THEORAPLAY_availableVideo(decoder) < DEF_MAX_VIDEO_FRAMES) {
             if (prepShouldAbort(prepStart)) break;
             SDL_Delay(VIDEO_DELAY);
@@ -204,8 +202,10 @@ void Movie::queueAudioPacket(const THEORAPLAY_AudioPacket *audio) {
 void Movie::bufferMovieAudio(THEORAPLAY_Decoder *decoder, const Uint32 now) {
     const THEORAPLAY_AudioPacket *audio;
     while ((audio = THEORAPLAY_getAudio(decoder)) != NULL) {
+        /* The audio thread can free the packet once it is in the queue. */
+        const unsigned int playms = audio->playms;
         queueAudioPacket(audio);
-        if (audio->playms >= now + AUDIO_BUFFER_LEN_MS) {
+        if (playms >= now + AUDIO_BUFFER_LEN_MS) {
             break;
         }
     }
@@ -317,19 +317,18 @@ void Movie::play(float volume)
             video = THEORAPLAY_getVideo(decoder);
         }
 
-        if (hasAudio) {
+        if (hasAudio && !openedAudio) {
             if (!audio) {
                 audio = THEORAPLAY_getAudio(decoder);
             }
 
-            if (audio && !openedAudio) {
+            if (audio) {
                 if(!startAudio(volume)){
                     Debug() << "Error opening movie audio!";
                     break;
                 }
                 openedAudio = true;
             }
-
         }
 
         if (video && (video->playms <= now)) {
