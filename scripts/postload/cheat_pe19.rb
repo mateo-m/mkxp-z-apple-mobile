@@ -33,7 +33,8 @@ if Object.const_defined?('GameData') || Object.const_defined?('PBItems')
                         end
 
     class CheatItemsAdapter < item_mart_adapter
-      def getPrice(_item, _selling = false)
+      # Arcky's Poke Market also gives a discount and a quantity.
+      def getPrice(*_args)
         0
       end
     end
@@ -53,9 +54,29 @@ if Object.const_defined?('GameData') || Object.const_defined?('PBItems')
       def initialize(scene, stock)
         @scene = scene
         @stock = stock
+        # Arcky's Poke Market reads its speech lines from this hash.
+        @getSpeech = {} # rubocop:disable Naming/VariableName
         @adapter = CheatItemsAdapter.new
       end
       # rubocop:enable Lint/MissingSuper
+
+      # Arcky's Poke Market reads the currency and the stock limits of the open
+      # mart from these globals. They are nil before the first mart, and the
+      # cheat menu can open on a message of a mart that is still open.
+      def pbBuyScreen
+        return super unless Object.const_defined?('APMSettings')
+
+        currency = $currency
+        tracker = $pokeMartTracker
+        $currency = 'money'
+        $pokeMartTracker = {}
+        begin
+          super
+        ensure
+          $currency = currency
+          $pokeMartTracker = tracker
+        end
+      end
     end
   end
 
