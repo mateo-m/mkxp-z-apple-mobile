@@ -54,6 +54,13 @@ class PokemonMartAdapter
     end
   end
 
+  def setMoney(value)
+    case $currency.downcase
+    when 'money' then $player[:money] = value
+    when 'coins' then $player[:coins] = value
+    end
+  end
+
   def getPrice(_item, _selling = false, _discount = nil, qty = 1)
     500 * qty
   end
@@ -99,6 +106,8 @@ class PokemonMart_Scene
   end
 
   def pbChooseBuyItem
+    raise 'Failed to delete stored items' if @choices.first == :BROKEN
+
     @choices.shift
   end
 
@@ -131,15 +140,16 @@ class PokemonMartScreen
         entry[:limit] -= quantity unless entry.nil?
       end
       quantity.times { @adapter.addItem(item) }
+      @adapter.setMoney(@adapter.getMoney - (price * quantity))
     end
     @scene.pbEndBuyScene
   end
 end
 
-def run_cheat
+def run_cheat(stock = %i[POTION BICYCLE])
   $bag = []
   scene = SceneCheat_Items.new
-  ScreenCheat_Items.new(scene, %i[POTION BICYCLE]).pbBuyScreen
+  ScreenCheat_Items.new(scene, stock).pbBuyScreen
   scene
 end
 
@@ -166,4 +176,14 @@ assert_eq($currency, 'Coins', 'the cheat puts back the currency of the last mart
 assert_eq($pokeMartTracker.equal?(tracker), true, 'the cheat puts back the stock of the last mart')
 assert_eq(tracker[:items], [{ :name => :POTION, :limit => 0 }], 'the cheat leaves the stock of the last mart')
 
-test_passed('test_cheat_arcky_market', 10)
+# The game raises an error in the buy screen.
+error = begin
+  run_cheat(%i[BROKEN])
+rescue RuntimeError => e
+  e.message
+end
+assert_eq(error, 'Failed to delete stored items', 'the error of the buy screen reaches the game')
+assert_eq($currency, 'Coins', 'the cheat puts back the currency after an error')
+assert_eq($pokeMartTracker.equal?(tracker), true, 'the cheat puts back the stock after an error')
+
+test_passed('test_cheat_arcky_market', 13)

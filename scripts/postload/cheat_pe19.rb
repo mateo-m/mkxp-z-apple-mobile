@@ -60,9 +60,9 @@ if Object.const_defined?('GameData') || Object.const_defined?('PBItems')
       end
       # rubocop:enable Lint/MissingSuper
 
-      # Arcky's Poke Market reads the currency and the stock limits of the
-      # mart from these globals. Its pbPokemonMart sets them before it opens
-      # a mart, and leaves them set after.
+      # Arcky's Poke Market reads the currency and the stock limits of the open
+      # mart from these globals. They are nil before the first mart, and the
+      # cheat menu can open on a message of a mart that is still open.
       def pbBuyScreen
         return super unless Object.const_defined?('APMSettings')
 
