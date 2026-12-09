@@ -565,9 +565,24 @@ class Module
   # is no superclass implementation), so keep the original around for
   # the passthrough paths. It raises the stock NameError.
   alias _mkxp_orig_const_missing const_missing unless method_defined?(:_mkxp_orig_const_missing)
+  alias _mkxp_orig_const_get const_get unless method_defined?(:_mkxp_orig_const_get)
+
+  # Windows raises NameError when a script asks for a missing constant
+  # by name, and games rescue it to read optional settings. The
+  # miaowm5 scripts of BLACK SOULS II do `config.const_get(key) rescue
+  # nil`, then add 200 to a window z. A Win32 library that the stub
+  # stands in for is named in code, not through const_get.
+  def const_get(*args)
+    outer = Thread.current[:mkxp_const_get]
+    Thread.current[:mkxp_const_get] = true
+    _mkxp_orig_const_get(*args)
+  ensure
+    Thread.current[:mkxp_const_get] = outer
+  end
 
   def const_missing(name)
     return _mkxp_orig_const_missing(name) unless Object.const_defined?(:IOS)
+    return _mkxp_orig_const_missing(name) if Thread.current[:mkxp_const_get]
     return _mkxp_orig_const_missing(name) if ::IOS.game_constant_not_loaded_yet?(name)
 
     # Pokemon Essentials keeps its data tables in PB* classes

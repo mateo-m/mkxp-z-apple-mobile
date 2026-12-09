@@ -1,0 +1,79 @@
+#!/usr/bin/env ruby
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Mateo M. Additional terms apply: see ADDITIONAL-TERMS.md.
+
+# Unit tests for the const_get rule of the const_missing hook in
+# platform_compat.rb. A missing constant that a script asks for by
+# name raises NameError, as on Windows, because games rescue it to
+# read optional settings. The miaowm5 scripts of BLACK SOULS II read
+# `config.const_get(key) rescue nil`, then add 200 to the window z.
+# The stub made the z a Class, and each battle start failed.
+# Run: ruby mkxp-z-apple-mobile/tools/test_const_get.rb
+
+require_relative 'assertion_count'
+
+ROOT = File.expand_path('..', __dir__)
+
+def assert_eq(actual, expected, label)
+  asserted
+  return if actual == expected
+
+  warn "FAIL: #{label}\n  expected: #{expected.inspect}\n  actual:   #{actual.inspect}"
+  exit 1
+end
+
+def name_error_of
+  yield
+  :no_error
+rescue NameError
+  :name_error
+end
+
+prev_verbose = $VERBOSE
+$VERBOSE = nil
+begin
+  load File.join(ROOT, 'scripts', 'preload', 'platform_compat.rb')
+ensure
+  $VERBOSE = prev_verbose
+end
+$RGSS_SCRIPTS = []
+
+module M5Round20141210
+  X = nil
+  SWI = 1
+end
+
+config = {}
+# rubocop:disable Style/RescueModifier -- the game script reads its settings this way
+%i[X Z SWI INV_SWI].each { |key| config[key] = (M5Round20141210.const_get(key) rescue nil) }
+# rubocop:enable Style/RescueModifier
+config[:Z] ||= 0
+config[:Z] += 200
+assert_eq(config, { :X => nil, :Z => 200, :SWI => 1, :INV_SWI => nil },
+          'the miaowm5 settings probe gets nil for a missing setting')
+
+assert_eq(name_error_of { M5Round20141210.const_get('Z') }, :name_error,
+          'a String name raises NameError')
+assert_eq(name_error_of { M5Round20141210.const_get(:Z, false) }, :name_error,
+          'the form that skips the ancestors raises NameError')
+assert_eq(name_error_of { Object.const_get(:MissingWin32Library) }, :name_error,
+          'a missing top-level constant raises NameError')
+assert_eq(name_error_of { Object.const_get('M5Round20141210::Z') }, :name_error,
+          'a missing constant in a path raises NameError')
+assert_eq(name_error_of { M5Round20141210.const_get(:MissingDownloadError) }, :name_error,
+          'a missing Error name raises NameError and makes no error class')
+assert_eq(M5Round20141210.const_defined?(:MissingDownloadError), false,
+          'the probe of an Error name defines nothing')
+assert_eq(M5Round20141210.const_get(:SWI), 1, 'a defined constant still resolves')
+assert_eq(IOS::NullStub.const_get(:System), IOS::NullStub,
+          'a constant of a missing library is still the stub')
+
+# The library stubs that the hook exists for still work, also right
+# after a probe raised.
+module Berka; end
+assert_eq(FmodEx::System, IOS::NullStub, 'a missing library and its members are the stub')
+assert_eq(M5Round20141210::Z, IOS::NullStub, 'a missing constant in code is the stub')
+assert_eq(Berka::NetErrorErr.ancestors.include?(StandardError), true,
+          'a missing Error name in code is an error class')
+
+test_passed('test_const_get', 12)
