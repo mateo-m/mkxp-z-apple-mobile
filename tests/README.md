@@ -6,6 +6,7 @@ The suites are split by what they need to run.
 | --- | --- | --- |
 | `cpp/` | Your machine, in about a second | A C++ compiler |
 | `midi/` | Your Mac, in about a second | The macosx dependencies |
+| `movie/` | Your Mac, in about a second | The macosx dependencies |
 | `engine/` | Inside a running engine | A simulator and the dependencies |
 | `legacy-methods/` | Inside a running engine | The same, plus a Ruby on your machine |
 | `host/` | - | It is what runs `engine/` and `legacy-methods/` |
@@ -42,6 +43,19 @@ test SoundFonts in `deps/sources/fluidsynth/sf2`. CI runs it in the
 
 ```sh
 tools/run-midi-tests.sh
+```
+
+## Movie tests
+
+`movie/` covers the end of a movie in `src/display/movie.cpp`: each
+audio packet is freed one time, also when the player skips the movie.
+It links the static SDL of the macosx dependencies, so the audio
+thread and its lock are real. A fake decoder, a fake OpenAL, and fake
+engine objects take the place of the rest. CI runs it in the
+`Engine for macosx` job.
+
+```sh
+tools/run-movie-tests.sh
 ```
 
 ## In-engine tests

@@ -306,6 +306,11 @@ jobs:
         if: matrix.sdk == 'macosx'
         run: tools/run-midi-tests.sh
 
+      # They link the static SDL of the Mac dependencies.
+      - name: Movie tests
+        if: matrix.sdk == 'macosx'
+        run: tools/run-movie-tests.sh
+
   # One check for the whole run. The ruleset does not require it. It
   # writes the pass marker that a later run looks for.
   summary:
