@@ -159,8 +159,7 @@ bool Movie::preparePlayback()
         SDL_Delay(VIDEO_DELAY);
     }
 
-    audio = NULL;
-    if (hasAudio) {
+    if (hasAudio && !audio) {
         while ((audio = THEORAPLAY_getAudio(decoder)) == NULL && THEORAPLAY_availableVideo(decoder) < DEF_MAX_VIDEO_FRAMES) {
             if (prepShouldAbort(prepStart)) break;
             SDL_Delay(VIDEO_DELAY);
