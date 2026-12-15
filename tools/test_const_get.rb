@@ -54,6 +54,12 @@ assert_eq(config, { :X => nil, :Z => 200, :SWI => 1, :INV_SWI => nil },
 
 assert_eq(name_error_of { M5Round20141210.const_get('Z') }, :name_error,
           'a String name raises NameError')
+string_like = Object.new
+def string_like.to_str
+  'Z'
+end
+assert_eq(name_error_of { M5Round20141210.const_get(string_like) }, :name_error,
+          'a name that converts with to_str raises NameError')
 assert_eq(name_error_of { M5Round20141210.const_get(:Z, false) }, :name_error,
           'the form that skips the ancestors raises NameError')
 assert_eq(name_error_of { Object.const_get(:MissingWin32Library) }, :name_error,
@@ -128,6 +134,8 @@ assert_eq(frame[0, 11], '001:Caller:', 'the first frame of a bad name error is t
 no_ancestors = 'begin; M5Round20141210.const_get(:SkippedWrapper, false); rescue NameError; :missing; end'
 assert_eq(run_section(1, no_ancestors), :missing,
           'a top-level class does not resolve inside a module without the ancestors')
+assert_eq(run_section(1, no_ancestors.sub('false', 'nil')), :missing,
+          'a nil inherit argument skips the ancestors, as false does')
 assert_eq(run_section(1, 'Object.const_get(:SkippedWrapper, false)'), IOS::NullStub,
           'a class from a failed section stays a stub in Object without the ancestors')
 assert_eq(run_section(1, "M5Round20141210.const_get('::SkippedWrapper')"), IOS::NullStub,
@@ -139,4 +147,4 @@ module PBItems; end
 frame = run_section(1, "begin\n  PBItems::NOPE\nrescue NameError => e\n  e.backtrace[0]\nend")
 assert_eq(frame[0, 11], '001:Caller:', 'the first frame of a PB* table miss is the game script')
 
-test_passed('test_const_get', 27)
+test_passed('test_const_get', 29)

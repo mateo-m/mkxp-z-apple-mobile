@@ -588,13 +588,13 @@ class Module
   # module and the path part that this call looks in.
   def const_get(name, *rest)
     outer = Thread.current[:mkxp_const_get]
-    path = name.to_s
+    path = name.respond_to?(:to_str) ? name.to_str : name.to_s
     receiver = self
     if path[0, 2] == '::'
       receiver = ::Object
       path = path[2..-1]
     end
-    Thread.current[:mkxp_const_get] = [receiver, path.split('::'), rest.first != false]
+    Thread.current[:mkxp_const_get] = [receiver, path.split('::'), rest.empty? || rest.first]
     _mkxp_orig_const_get(name, *rest)
   rescue Exception => e # rubocop:disable Lint/RescueException
     MKXPMarshalTrace.trim_backtrace(e)
