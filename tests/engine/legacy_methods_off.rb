@@ -29,7 +29,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('legacy-methods-off', 6)
+EngineTest.suite('legacy-methods-off', 7)
 
 # Without this check the suite would pass on Ruby 1.8, where the methods
 # below are real and nothing under test runs. Array#filter_map arrived
@@ -63,6 +63,10 @@ end
 # replace it with a method that raises.
 EngineTest.test('Object#=~ answers nil') do
   EngineTest.assert_equal(nil, Object.new =~ /anything/, 'Object#=~')
+end
+
+EngineTest.test('a lone % at the end of a format raises') do
+  EngineTest.assert_raises('incomplete format specifier', 'format') { format('%d%', 95) }
 end
 
 # What a Pokemon Essentials fork does. This runs last, because it leaves
