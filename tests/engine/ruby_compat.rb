@@ -20,7 +20,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('ruby-compat', 17)
+EngineTest.suite('ruby-compat', 18)
 
 # A path with no per-cent sign in it, and a spare argument after it.
 # Pokemon Essentials writes many calls in this shape.
@@ -113,6 +113,20 @@ EngineTest.test('a flag setter takes any value as true, and nil as false') do
   font = Font.new
   font.bold = 20
   EngineTest.assert_equal(true, font.bold, 'bold after 20')
+end
+
+# BLACK SOULS II reads optional settings with `const_get(key) rescue
+# nil`. RPG Maker on Windows raises NameError for a missing one.
+module EngineTestSettings
+  SWI = 1
+end
+
+EngineTest.test('const_get of a missing constant raises NameError, and code still gets the stub') do
+  # rubocop:disable Style/RescueModifier -- the game script reads its settings this way
+  EngineTest.assert_equal(nil, (EngineTestSettings.const_get(:MISSING_Z) rescue nil), 'const_get(:MISSING_Z)')
+  # rubocop:enable Style/RescueModifier
+  EngineTest.assert_equal(1, EngineTestSettings.const_get(:SWI), 'const_get(:SWI)')
+  EngineTest.assert_equal(IOS::NullStub, EngineTestSettings::MISSING_Z, 'EngineTestSettings::MISSING_Z')
 end
 
 # Essentials writes $game_variables with Marshal.dump. A missing
