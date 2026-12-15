@@ -18,7 +18,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('text-reads', defined?(Encoding) ? 11 : 10)
+EngineTest.suite('text-reads', defined?(Encoding) ? 12 : 11)
 
 EngineTest.load_preloads(%w[windows_fs])
 
@@ -89,6 +89,26 @@ EngineTest.test('a read after gets gives the next bytes') do
   rest = File.open(TEXT_FILE, 'r') { |file| [file.gets, file.read(2)] }
   first = FOLDED.lines.to_a[0]
   EngineTest.assert_equal([first, FOLDED[first.length, 2]], rest, 'gets then read(2)')
+end
+
+# A data file that Ruby 1.9 or later wrote marks its strings as UTF-8. The text
+# in a script of a game that targets Ruby 1.8 is binary on Ruby 3.1.
+EngineTest.test('text from a data file mixes with text from a script') do
+  loaded = Marshal.load("\x04\bI\"\x12\xE4\xBD\xA0\xC3\xA9 {1} {1}\x06:\x06ET") # rubocop:disable Security/MarshalLoad
+  name = "\xE2\x99\x82"
+  check = lambda do |expected, actual, label|
+    EngineTest.assert_equal(expected.unpack('C*'), actual.unpack('C*'), label)
+  end
+
+  EngineTest.assert_equal([false, true], [loaded.include?(name), loaded.include?("\xC3\xA9")], 'include?')
+  check.call("\xE4\xBD\xA0\xC3\xA9 {1} {1}\xE2\x99\x82", loaded + name, '+')
+  check.call("\xE2\x99\x82\xE4\xBD\xA0\xC3\xA9 {1} {1}", name.dup << loaded, '<<')
+  check.call("\xE4\xBD\xA0\xC3\xA9 \xE2\x99\x82 {1}", loaded.sub('{1}', name), 'sub')
+  text = loaded.dup
+  text.gsub!(/\{\d\}/, name)
+  check.call("\xE4\xBD\xA0\xC3\xA9 \xE2\x99\x82 \xE2\x99\x82", text, 'gsub!')
+  EngineTest.assert_equal(6, text.scan(/./mu).length, 'characters to draw')
+  check.call("\xE2\x99\x82 \xE4\xBD\xA0\xC3\xA9 {1} {1}", "#{name} {1}".sub('{1}', loaded), 'script sub')
 end
 
 # Ruby 1.8 has no Encoding.
