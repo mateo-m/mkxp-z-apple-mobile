@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Mateo M. Additional terms apply: see ADDITIONAL-TERMS.md.
 
-# Text conversion in the Win32API stand-ins (scripts/preload/
-# win32_wrap.rb and win32_wrap_encoding.rb), on each bundled
+# Text conversion and INI files in the Win32API stand-ins (scripts/
+# preload/win32_wrap.rb and win32_wrap_encoding.rb), on each bundled
 # interpreter. The engine loads win32_wrap_encoding.rb only on Ruby 1.9
 # and 3.1, so Ruby 1.8 runs without the Shift_JIS check.
 #
@@ -17,7 +17,7 @@ end
 
 CODE_PAGES = defined?(Encoding)
 
-EngineTest.suite('win32-wrap-encoding', CODE_PAGES ? 11 : 10)
+EngineTest.suite('win32-wrap-encoding', CODE_PAGES ? 12 : 11)
 
 preloads = %w[windows_fs platform_compat pokemon_compat win32_wrap]
 preloads << 'win32_wrap_encoding' if CODE_PAGES
@@ -112,6 +112,24 @@ EngineTest.test('a Zeus Video Player command gets its answer') do
   Win32API.new('winmm', 'mciSendStringW', 'ppii', 'i').call(command, answer, answer.length / 2, 0)
   text = zeus_utf16_to_utf8(answer)
   EngineTest.assert_equal('0 0 320 240', text[0, text.index("\0")], 'answer')
+end
+
+EngineTest.test('a setting that a game writes to an INI file comes back') do
+  ini = './win32_settings.ini'
+  get_int = Win32API.new('kernel32', 'GetPrivateProfileInt', 'ppip', 'i')
+  get_string = Win32API.new('kernel32', 'GetPrivateProfileString', 'ppppip', 'i')
+  put = Win32API.new('kernel32', 'WritePrivateProfileString', 'pppp', 'i')
+  name = [0xC3, 0xA9, 0x83, 0x5C].pack('C*')
+
+  EngineTest.assert_equal(100, get_int.call('Volume', 'BGM', 100, ini), 'default of a missing file')
+  EngineTest.assert_equal(1, put.call('Volume', 'BGM', '50', ini), 'result of the write')
+  put.call('Volume', 'Name', name, ini)
+  put.call('volume', 'bgm', '30', '.\\WIN32_SETTINGS.INI')
+  EngineTest.assert_equal(30, get_int.call('Volume', 'BGM', 100, ini), 'number')
+  out = "\0" * 8
+  EngineTest.assert_equal(4, get_string.call('Volume', 'Name', '', out, 8, ini), 'length of the text')
+  EngineTest.assert_equal(byte_list(name) + ([0] * 4), byte_list(out), 'bytes of the text')
+  File.delete(ini)
 end
 
 if CODE_PAGES

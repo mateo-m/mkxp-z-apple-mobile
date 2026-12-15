@@ -72,7 +72,7 @@ game, which is the only way to reach the drawing code.
 | `safe_write.rb` | A save that stops half way keeps the old file, and the folder lists hide the temp file, on each bundled interpreter. |
 | `save_repair.rb` | A save with a broken sound name saves no sound, `save_data` too, a save with Shift_JIS symbols goes through, only a file with a `Game_System` that the game reads to the end counts as a save load, in Essentials 19 and later `Game.load` is the save load, a script that wraps `Game.load` after the engine does not make a loop, a block given to `Game.load` reaches the game, and the host gets one report for each kind of fault, on each bundled interpreter. |
 | `dir_chdir.rb` | `Dir.chdir` with nil, an empty path, or a NUL raises or stays in the folder as RGSS does, on each bundled interpreter. |
-| `legacy_methods_off.rb` | The legacy methods stay away when the transform is off. |
+| `legacy_methods_off.rb` | The legacy methods stay away, and a lone `%` at the end of a format string raises, when the transform is off. |
 | `fast_forward_clock.rb` | `System.uptime` runs at the fast-forward speed, and the average frame rate does not. |
 | `frozen_screen_rate.rb` | `Graphics.update` on a frozen screen takes one frame and counts one frame, also under fast-forward and after a slow step. |
 | `input_repeat.rb` | A short key press gives one `Input.repeat?`, and a held key repeats at the same real-time rate, also under fast-forward and when fast-forward stops during a press. `tests/host/host.m` reads each "key" dialog as a key press, and each "fast-forward" dialog as a change of speed. |
@@ -87,7 +87,7 @@ game, which is the only way to reach the drawing code.
 | `gc_stress.rb` | Code like a game (clones of the playing sounds, battles) keeps its objects in GC stress mode, on each bundled interpreter. It runs in its own launch. |
 | `system_launch.rb` | `System.launch` opens an http or https link and the game goes on, it returns for a link that is not UTF-8, and it raises for a program name. The step checks that Safari opens. It runs in its own launch, because the link sends the app to the background. |
 | `rgss_ruby_version.rb` | Ruby 1.8 and 1.9 report `RUBY_VERSION` 1.8.1 and 1.9.2, as RPG Maker XP, VX, and VX Ace do. |
-| `win32_wrap_encoding.rb` | Text conversion in the Win32API stand-ins, on each bundled interpreter. |
+| `win32_wrap_encoding.rb` | Text conversion and INI files in the Win32API stand-ins, on each bundled interpreter. |
 | `full_screen_resizer.rb` | The full-screen option of Pokemon Essentials gets a screen the size of the game from the Win32API stand-ins, on each bundled interpreter. |
 | `run_suites.rb` | Runs several suites in one launch. |
 
@@ -197,6 +197,9 @@ mkxp-z --gameFolder=/path/to/mkxp-z-apple-mobile/tests/engine
 `Array#nitems`, `Array#choice`, `Object#id`, and the rest. Each one
 runs only for a script that the syntax transform parsed, and raises
 NoMethodError everywhere else.
+
+It also covers a lone `%` at the end of a format string, which a patch
+in `syntax-transform/3.1` lets a legacy script print.
 
 The engine sets that flag on the sections of `Scripts.rxdata` alone,
 so this folder is a game that boots from `Scripts.rxdata` rather than
