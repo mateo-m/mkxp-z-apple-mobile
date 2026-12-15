@@ -233,7 +233,11 @@ see the classes of `Data/Scripts`, that only the files that the
 game's loader takes run, in its order, that a `.txt` file replaces a
 method of an earlier `.rb` file, and that `$RGSS_SCRIPTS` still holds
 the sections of `Scripts.rxdata`. Ruby 1.8 and 1.9 have no parser API,
-so there the split takes only the `.rb` files:
+so there the split takes only the `.rb` files.
+
+The suite also checks `self` at the top level of a script, because a
+suite of `engine/` that runs with others gets the main object there. A
+game with RGSS1 can set instance variables on it on each interpreter:
 
 ```sh
 ruby tests/script-folder/pack_scripts.rb
