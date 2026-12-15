@@ -1,4 +1,4 @@
-# syntax-transform/3.1/0036-string-encoding-mix.patch
+# syntax-transform/3.1/0037-string-encoding-mix.patch
 #
 # This file is part of mkxp.
 #
@@ -27,20 +27,21 @@
 #   text.gsub!(/\{1\}/, "\xC3\xA9")
 #
 # Only the operations that raise change. The receiver keeps its encoding, so the
-# positions that a search takes and returns stay in the same unit. `gsub` builds
-# a new string, which gets the encoding of its first non-ASCII part. Text that
-# does not fit still raises: bytes that are not valid UTF-8 in a UTF-8 string,
-# or a broken UTF-8 string in a binary one. `==`, `hash` and Marshal do not
-# change.
+# positions that a search takes and returns stay in the same unit. `gsub` and
+# `gsub!` build a new string, which gets the encoding of its first non-ASCII
+# part. Text that does not fit still raises: bytes that do not pass as UTF-8 in
+# a UTF-8 string, or a broken UTF-8 string in a binary one. Ranges still raise
+# too. `==`, `hash` and Marshal do not change.
 
 --- a/encoding.c
 +++ b/encoding.c
-@@ -1074,9 +1074,15 @@ rb_enc_get(VALUE obj)
+@@ -1073,10 +1073,16 @@ rb_enc_get(VALUE obj)
+ {
      return rb_enc_from_index(rb_enc_get_index(obj));
  }
- 
-+bool mkxp_legacy_bytes_fit(int encindex, const char *ptr, long len, int ptr_encindex, int ptr_cr);
 +
++bool mkxp_legacy_bytes_fit(int encindex, const char *ptr, long len, int ptr_encindex, int ptr_cr);
+ 
  static rb_encoding*
  rb_encoding_check(rb_encoding* enc, VALUE str1, VALUE str2)
  {
@@ -53,15 +54,16 @@
  		 rb_enc_name(rb_enc_get(str1)),
 --- a/string.c
 +++ b/string.c
-@@ -772,6 +772,21 @@ rb_enc_str_coderange_scan(VALUE str, rb_encoding *enc)
+@@ -772,6 +772,22 @@ rb_enc_str_coderange_scan(VALUE str, rb_encoding *enc)
      return enc_coderange_scan(str, enc, rb_enc_to_index(enc));
  }
  
 +bool mkxp_syntax_transform_targets_at_most(unsigned int maximum_target_ruby_version_major, unsigned int maximum_target_ruby_version_minor, int maximum_target_ruby_version_teeny);
 +
 +/* Whether a string in `encindex` can take these bytes as they are, for a binary
-+ * and a UTF-8 string when targeting Ruby <= 1.8. The bytes must be valid in
-+ * `encindex`, because callers derive the code range of the result from both. */
++ * and a UTF-8 string when targeting Ruby <= 1.8. The bytes must pass the check
++ * of `encindex`, because callers derive the code range of the result from both.
++ * In a legacy script that check looks only at the first byte of a character. */
 +bool
 +mkxp_legacy_bytes_fit(int encindex, const char *ptr, long len, int ptr_encindex, int ptr_cr)
 +{
@@ -75,32 +77,33 @@
  int
  rb_enc_str_coderange(VALUE str)
  {
-@@ -2133,6 +2148,14 @@ rb_enc_strlen_cr(const char *p, const char *e, rb_encoding *enc, int *cr)
+@@ -2131,6 +2147,14 @@ rb_enc_strlen_cr(const char *p, const char *e, rb_enco
+     }
+     if (!*cr) *cr = ENC_CODERANGE_7BIT;
      return c;
- }
- 
++}
++
 +/* A binary string can be measured in UTF-8, see mkxp_legacy_bytes_fit(). */
 +static inline int
 +single_byte_in(VALUE str, rb_encoding *enc)
 +{
 +    return single_byte_optimizable(str) &&
-+        (ENC_CODERANGE(str) == ENC_CODERANGE_7BIT || rb_enc_mbmaxlen(enc) == 1);
-+}
-+
++        (ENC_CODERANGE(str) == ENC_CODERANGE_7BIT || ENCODING_GET(str) != ENCINDEX_ASCII || enc != rb_utf8_encoding());
+ }
+ 
  /* enc must be str's enc or rb_enc_check(str, str2) */
- static long
- str_strlen(VALUE str, rb_encoding *enc)
-@@ -2140,8 +2163,8 @@ str_strlen(VALUE str, rb_encoding *enc)
+@@ -2140,8 +2164,8 @@ str_strlen(VALUE str, rb_encoding *enc)
      const char *p, *e;
      int cr;
  
 -    if (single_byte_optimizable(str)) return RSTRING_LEN(str);
-     if (!enc) enc = STR_ENC_GET(str);
+-    if (!enc) enc = STR_ENC_GET(str);
++    if (!enc) enc = STR_ENC_GET(str);
 +    if (single_byte_in(str, enc)) return RSTRING_LEN(str);
      p = RSTRING_PTR(str);
      e = RSTRING_END(str);
      cr = ENC_CODERANGE(str);
-@@ -3221,7 +3244,8 @@ rb_enc_cr_str_buf_cat(VALUE str, const char *ptr, long len,
+@@ -3221,7 +3245,8 @@ rb_enc_cr_str_buf_cat(VALUE str, const char *ptr, long
  
      if (str_encindex != ptr_encindex &&
          str_cr != ENC_CODERANGE_7BIT &&
@@ -110,7 +113,21 @@
  	str_enc = rb_enc_from_index(str_encindex);
  	ptr_enc = rb_enc_from_index(ptr_encindex);
          goto incompatible;
-@@ -5238,7 +5262,7 @@ rb_str_aset(VALUE str, VALUE indx, VALUE val)
+@@ -4746,7 +4771,12 @@ rb_str_upto_each(VALUE beg, VALUE end, int excl, int (
+ 
+     CONST_ID(succ, "succ");
+     StringValue(end);
+-    enc = rb_enc_check(beg, end);
++    /* A range with mixed encodings would never end: `==` is false for its last
++     * string in another encoding. */
++    enc = rb_enc_compatible(beg, end);
++    if (!enc)
++	rb_raise(rb_eEncCompatError, "incompatible character encodings: %s and %s",
++		 rb_enc_name(STR_ENC_GET(beg)), rb_enc_name(STR_ENC_GET(end)));
+     ascii = (is_ascii_string(beg) && is_ascii_string(end));
+     /* single character */
+     if (RSTRING_LEN(beg) == 1 && RSTRING_LEN(end) == 1 && ascii) {
+@@ -5238,7 +5268,7 @@ rb_str_aset(VALUE str, VALUE indx, VALUE val)
  	    rb_raise(rb_eIndexError, "string not matched");
  	}
  	beg = rb_str_sublen(str, beg);
@@ -119,7 +136,7 @@
  	return val;
  
        default:
-@@ -5598,11 +5622,11 @@ rb_str_sub_bang(int argc, VALUE *argv, VALUE str)
+@@ -5598,11 +5628,11 @@ rb_str_sub_bang(int argc, VALUE *argv, VALUE str)
  	    p = RSTRING_PTR(str); len = RSTRING_LEN(str);
  	    if (coderange_scan(p, beg0, str_enc) != ENC_CODERANGE_7BIT ||
  		coderange_scan(p+end0, len-end0, str_enc) != ENC_CODERANGE_7BIT) {
@@ -135,7 +152,7 @@
          }
  	rb_str_modify(str);
  	rb_enc_associate(str, enc);
-@@ -10230,7 +10254,7 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char jflag)
+@@ -10230,7 +10260,7 @@ rb_str_justify(int argc, VALUE *argv, VALUE str, char 
  	f = RSTRING_PTR(pad);
  	flen = RSTRING_LEN(pad);
  	fclen = str_strlen(pad, enc); /* rb_enc_check */

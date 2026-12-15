@@ -18,7 +18,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('text-reads', defined?(Encoding) ? 12 : 11)
+EngineTest.suite('text-reads', defined?(Encoding) ? 13 : 11)
 
 EngineTest.load_preloads(%w[windows_fs])
 
@@ -120,6 +120,15 @@ if defined?(Encoding)
     EngineTest.info('syntaxTransform', CFG['syntaxTransform'].inspect)
     EngineTest.assert_equal(expected, Encoding.default_external, 'Encoding.default_external')
     EngineTest.assert_equal(expected, File.read(TEXT_FILE).encoding, 'File.read encoding')
+  end
+
+  EngineTest.test('a range from UTF-8 text to binary text raises and does not run without end') do
+    first = "\xC3\xA9".dup.force_encoding('UTF-8')
+    last = "\xC3\xBC".dup.force_encoding('ASCII-8BIT')
+    EngineTest.assert_raises('incompatible character encodings', 'upto') do
+      first.upto(last).first(1000)
+      raise 'the range gave 1000 strings'
+    end
   end
 end
 
