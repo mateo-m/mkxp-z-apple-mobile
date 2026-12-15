@@ -816,8 +816,14 @@ module Win32API_Impl
         return 0 if room < 0
 
         value = Win32API_Impl::IniFile.read(file, section, key)
-        value = (value || binary_copy(default).rstrip)[0, room]
-        Win32API_Impl::Kernel32.write_buffer(buffer, "#{value}\0", room + 1) - 1
+        # Win32API passes the integer 0 as a null pointer.
+        default = '' unless default.is_a?(String)
+        value = (value || binary_copy(default)[/\A[^\0]*/n].rstrip)[0, room]
+        length = Win32API_Impl::Kernel32.write_buffer(buffer, "#{value}\0", room + 1) - 1
+        # A script edits the buffer next, and String#delete! raises on a
+        # Windows-1252 or Shift_JIS value in a UTF-8 string.
+        buffer.force_encoding('ASCII-8BIT') if defined?(Encoding) && !buffer.valid_encoding?
+        length
       end
     end
     GetPrivateProfileStringA = GetPrivateProfileString
@@ -849,8 +855,6 @@ module Win32API_Impl
 
     # Nil for a missing file, section, or key.
     def self.read(file, section, key)
-      return nil unless strings?(file, section, key)
-
       lines = read_lines(find_path(file))
       row = find_rows(lines, section, key).first
       row && lines[row].split('=', 2).last.strip.sub(/\A(["'])(.*)\1\z/n, '\2')
@@ -859,8 +863,6 @@ module Win32API_Impl
     end
 
     def self.write(file, section, key, value)
-      return false unless strings?(file, section, key, value)
-
       path = find_path(file)
       lines = read_lines(path)
       row, last = find_rows(lines, section, key)
@@ -879,10 +881,6 @@ module Win32API_Impl
       false
     end
 
-    def self.strings?(*args)
-      args.all? { |arg| arg.is_a?(String) } # rubocop:disable Style/PredicateWithKind -- all? takes no class on Ruby 1.8
-    end
-
     # A game can name a file only in its own folder or in its save folder.
     def self.find_path(file)
       if defined?(Encoding)
@@ -897,9 +895,7 @@ module Win32API_Impl
     end
 
     def self.read_lines(path)
-      # rubocop:disable Style/FileRead -- File.binread is absent on Ruby 1.8.
-      File.open(path, 'rb', &:read).scan(/.*\n|.+/n)
-      # rubocop:enable Style/FileRead
+      PeImage.read(path).scan(/.*\n|.+/n)
     rescue Errno::ENOENT
       []
     end

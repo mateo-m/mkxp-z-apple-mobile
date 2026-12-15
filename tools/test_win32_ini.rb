@@ -72,11 +72,26 @@ assert_eq(get_string('Game', 'Title', '', '.\\Game.ini'), 'My Game', 'a path wit
 assert_eq(get_string('Game', 'Title', '', "#{Dir.pwd}/Game.ini"), 'My Game', 'a full path')
 assert_eq(get_string('Game', 'Title', '', './Game.ini', 3), 'My', 'a small buffer gets the start and a null')
 assert_eq(get_string('Game', 'Nope', nil), '', 'no default text is empty text')
+assert_eq(get_string('Game', 'Nope', "on\0off"), 'on', 'the default text ends at its first null')
 assert_eq(
   Win32API.new('kernel32', 'GetPrivateProfileString', 'ppppip', 'i').call('Game', 'Title', '', nil, 0, './Game.ini'),
   0,
   'no buffer gets nothing'
 )
+
+seed("[A]\r\nx=1\r\n[A]\r\ny=2\r\n")
+assert_eq(get_int('A', 'y', 7), 7, 'a second section with the same name is not read')
+assert_eq(get_string('A', 'z', 'on  '), 'on', 'spaces at the end of the default text are cut')
+assert_eq(get_string('A', 'z', 0), '', 'the integer 0 as the default is a null pointer')
+short = 'xxxx'.dup
+Win32API.new('kernel32', 'GetPrivateProfileString', '', '').call('A', 'z', 'abcdef', short, 256, './Game.ini')
+assert_eq(short, "abc\0", 'a size above the real buffer still leaves a null at the end')
+
+seed("[Game]\r\nTitle=Pok\xE9mon\r\n".b)
+title = "\0" * 16
+Win32API.new('kernel32', 'GetPrivateProfileString', '', '').call('Game', 'Title', '', title, 16, './Game.ini')
+assert_eq(title.delete("\0"), "Pok\xE9mon".b, 'a script can edit a value that is not UTF-8')
+seed(GAME_INI)
 
 # --- writes ---
 assert_eq(put('Volume', 'bgm', '30'), 1, 'a write reports success')
@@ -140,4 +155,4 @@ end
   assert_true(Win32API.new('kernel32', name, '', '').instance_variable_defined?(:@mkxp_wrap_impl), name)
 end
 
-test_passed('test_win32_ini', 48)
+test_passed('test_win32_ini', 54)
