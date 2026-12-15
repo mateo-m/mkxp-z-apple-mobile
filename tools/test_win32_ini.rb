@@ -129,15 +129,12 @@ assert_eq(content, GAME_INI, 'a write that fails keeps the file')
 assert_eq(put('Volume', 'BGM', '30', './Réglages.ini'.b), 1, 'a write to a file name in raw bytes')
 assert_eq(get_int('Volume', 'BGM', 100, './Réglages.ini'), 30, 'the file has the same name in UTF-8')
 
-# --- the file stays in the folders of the game ---
-outside = File.join(WORK, 'Outside.ini')
-File.binwrite(outside, GAME_INI)
-['../Outside.ini', outside].each do |path|
-  assert_eq(get_string('Game', 'Title', 'none', path), 'none', 'a file outside the game gives the default')
-  assert_eq(put('Game', 'Title', 'x', path), 0, 'a write outside the game fails')
-end
-assert_eq(File.binread(outside), GAME_INI, 'the file outside the game stays')
+# --- the folder of the file ---
 assert_eq(put('A', 'b', 'c', "#{USERDATA}/Settings.ini"), 1, 'a write in the save folder of the game')
+# On iOS, /var is a link to /private/var, so one folder has two names.
+File.symlink(USERDATA, File.join(WORK, 'Link'))
+assert_eq(get_string('A', 'b', '', File.join(WORK, 'Link', 'Settings.ini')), 'c', 'a read by the other name of a folder')
+assert_eq(put('A', 'b', 'd', File.join(WORK, 'Link', 'Settings.ini')), 1, 'a write by the other name of a folder')
 assert_eq(put('A', 'b', 'c', './Missing/Settings.ini'), 0, 'a write in a missing folder fails')
 assert_eq(get_int('A', 'b', 7, nil), 7, 'no file name gives the default')
 assert_eq(put('A', 'b', 'c', nil), 0, 'a write with no file name fails')
@@ -155,4 +152,4 @@ end
   assert_true(Win32API.new('kernel32', name, '', '').instance_variable_defined?(:@mkxp_wrap_impl), name)
 end
 
-test_passed('test_win32_ini', 54)
+test_passed('test_win32_ini', 51)

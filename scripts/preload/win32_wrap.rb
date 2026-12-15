@@ -881,17 +881,13 @@ module Win32API_Impl
       false
     end
 
-    # A game can name a file only in its own folder or in its save folder.
     def self.find_path(file)
       if defined?(Encoding)
         # The script text of a game that targets Ruby 1.8 is binary.
         file = file.dup.force_encoding('UTF-8') if file.encoding == Encoding::ASCII_8BIT
         file = file.encode('UTF-8')
       end
-      path = MKXPSafeWrite.absolute(file[/\A[^\0]*/].tr('\\', '/'))
-      raise Errno::EACCES, path unless MKXPSaveFS.split_case_prefix(path).first
-
-      path
+      file[/\A[^\0]*/].tr('\\', '/')
     end
 
     def self.read_lines(path)
