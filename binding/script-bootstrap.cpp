@@ -40,8 +40,10 @@ namespace ScriptBootstrap {
 static VALUE g_topSelf = Qnil;
 
 void setEvalReceiver(void *self) {
-    g_topSelf = (VALUE)self;
+    /* The registration allocates, so it can run the GC. An object that is
+     * stored first has no root yet. */
     rb_gc_register_address(&g_topSelf);
+    g_topSelf = (VALUE)self;
 }
 
 struct EvalArg {

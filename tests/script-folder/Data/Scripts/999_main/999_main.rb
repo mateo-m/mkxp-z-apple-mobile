@@ -7,7 +7,7 @@
 
 $script_folder_order << '999_main/999_main.rb'
 
-EngineTest.suite('script-folder', 5)
+EngineTest.suite('script-folder', 8)
 
 # Ruby 1.8 and 1.9 have no parser API, so the split takes only the .rb
 # files there.
@@ -36,6 +36,22 @@ end
 EngineTest.test('$RGSS_SCRIPTS keeps the packed sections') do
   names = $RGSS_SCRIPTS.map { |section| section[1] }
   EngineTest.assert_equal(%w[harness Main], names, 'section names')
+end
+
+EngineTest.test('a top-level proc sets an instance variable that a later file reads') do
+  $script_folder_on_map.call(5)
+  EngineTest.assert_equal(5, @script_folder_map, '@script_folder_map')
+end
+
+# RPG Maker XP runs its scripts with nil as self.
+EngineTest.test('self is nil where nil takes instance variables') do
+  EngineTest.assert_equal(!nil.frozen?, nil?, 'self.nil?')
+end
+
+EngineTest.test('a top-level call of using reaches the method of the game') do
+  window = ['open']
+  EngineTest.assert_equal('answer', script_folder_prompt(window), 'block result')
+  EngineTest.assert_equal([], window, 'the window after the block')
 end
 
 EngineTest.finish

@@ -2412,8 +2412,18 @@ static void mriBindingExecute() {
     rb_gv_set("$KCODE", rb_str_new_cstr("UTF8"));
     rb_gv_set("$-K", rb_str_new_cstr("UTF8"));
 
-    mkxp::ScriptBootstrap::setEvalReceiver(
-        (void *)(rgssVer == 1 ? Qnil : rb_eval_string("self")));
+    /* RPG Maker XP runs its scripts with nil as self, and they can set
+     * instance variables on it. Ruby 3.1 freezes nil, so a plain object
+     * takes its place. The main object would not do: its private `using`
+     * hides the top-level `using` of Pokemon Essentials. */
+    VALUE receiver;
+    if (rgssVer != 1)
+        receiver = rb_eval_string("self");
+    else if (OBJ_FROZEN(Qnil))
+        receiver = rb_obj_alloc(rb_cObject);
+    else
+        receiver = Qnil;
+    mkxp::ScriptBootstrap::setEvalReceiver((void *)receiver);
 
     /* RbData must be live before mriBindingInit: inputBindingInit on
      * RGSS3 writes getRbData()->buttoncodeHash. */

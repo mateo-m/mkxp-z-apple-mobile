@@ -243,6 +243,10 @@ ruby tests/script-folder/pack_scripts.rb
 tools/run-engine-tests.sh --game tests/script-folder
 ```
 
+The suite also checks `self` at the top level of a script, because a
+suite of `engine/` that runs with others gets the main object there. A
+game with RGSS1 can set instance variables on it on each interpreter.
+
 The split is in `scripts/preload/script_folder_split.rb`.
 `tools/test_script_folder.rb` tests it on the host, with no simulator.
 
