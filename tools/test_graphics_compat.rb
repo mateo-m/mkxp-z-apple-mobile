@@ -143,4 +143,39 @@ Graphics.instance_variable_set(:@__mkxp_native_play_movie, nil)
 Graphics.zeus_play_movie('late.avi')
 assert_eq(Graphics::CALLS.last, [:native_movie, 'late.avi'], 'missing snapshot falls back to the live method')
 
-test_passed('test_graphics_compat', 10)
+# --- A game that prepends its own snap_to_bitmap and calls super ---
+module GameFastForward
+  class << self
+    attr_accessor :fails
+  end
+
+  def snap_to_bitmap
+    captured = super
+    GameFastForward.fails ? nil : [:game, captured]
+  end
+end
+Graphics.singleton_class.send(:prepend, GameFastForward)
+
+# The second load is an RGSS reset, which runs the postload again.
+2.times do
+  prev_verbose = $VERBOSE
+  $VERBOSE = nil
+  begin
+    load File.join(ROOT, 'scripts', 'postload', 'pokemon_graphics_compat.rb')
+  ensure
+    $VERBOSE = prev_verbose
+  end
+
+  GameFastForward.fails = false
+  result = begin
+    Graphics.snap_to_bitmap
+  rescue SystemStackError
+    :stack_overflow
+  end
+  assert_eq(result, [:game, :native_bitmap], 'a prepended snap_to_bitmap reaches the native method through super')
+
+  GameFastForward.fails = true
+  assert_eq(Graphics.snap_to_bitmap, :native_bitmap, 'a prepended snap_to_bitmap that returns nil falls back to native')
+end
+
+test_passed('test_graphics_compat', 14)

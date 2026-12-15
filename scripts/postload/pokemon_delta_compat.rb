@@ -51,7 +51,9 @@ module MkxpPokemonDeltaCompat
     return unless seconds_unit?(declared_mkxpz_version)
     return if Graphics.respond_to?(:__mkxp_delta_microseconds)
 
-    Graphics.singleton_class.class_eval do
+    # A game can prepend its own `delta`. A wrapper below that one calls
+    # it again from its `super`, without end.
+    Graphics.method(:delta).owner.class_eval do
       alias_method :__mkxp_delta_microseconds, :delta
 
       define_method(:delta) do

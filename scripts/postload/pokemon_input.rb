@@ -253,17 +253,21 @@ unless $PokemonSystem.nil?
     #
     # The guard matters: without it a second load would alias the
     # method below to itself and recurse forever.
-    class << self
-      alias mkxp_chained_update update unless method_defined?(:mkxp_chained_update)
-    end
+    #
+    # The chain goes in the module that owns `update`. When a game
+    # prepends its own `update`, a chain on the singleton class sits
+    # below it, and the game's `super` calls the chain again forever.
+    method(:update).owner.class_eval do
+      alias_method :mkxp_chained_update, :update unless Input.respond_to?(:mkxp_chained_update)
 
-    def self.update(*args)
-      @mkxp_read = nil
-      @mkxp_release_read = nil
-      idle_before = mkxp_engine_idle_time
-      mkxp_chained_update(*args)
-      jupdate if mkxp_engine_update_missing?(idle_before)
-      mkxp_forget_released_buttons
+      def update(*args)
+        @mkxp_read = nil
+        @mkxp_release_read = nil
+        idle_before = mkxp_engine_idle_time
+        mkxp_chained_update(*args)
+        jupdate if mkxp_engine_update_missing?(idle_before)
+        mkxp_forget_released_buttons
+      end
     end
 
     # The engine gives a release or a new press on one update only, and
