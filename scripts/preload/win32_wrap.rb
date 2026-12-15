@@ -806,6 +806,123 @@ module Win32API_Impl
       end
     end
     WideCharToMultiByteA = WideCharToMultiByte
+
+    class GetPrivateProfileString
+      def call(args)
+        section, key, default, buffer, size, file = args
+        return 0 unless buffer.is_a?(String)
+
+        room = [size.to_i, buffer.bytesize].min - 1
+        return 0 if room < 0
+
+        value = Win32API_Impl::IniFile.read(file, section, key)
+        value = (value || binary_copy(default).rstrip)[0, room]
+        Win32API_Impl::Kernel32.write_buffer(buffer, "#{value}\0", room + 1) - 1
+      end
+    end
+    GetPrivateProfileStringA = GetPrivateProfileString
+
+    class GetPrivateProfileInt
+      def call(args)
+        section, key, default, file = args
+        value = Win32API_Impl::IniFile.read(file, section, key).to_s
+        value.empty? ? default.to_i : value.to_i
+      end
+    end
+    GetPrivateProfileIntA = GetPrivateProfileInt
+
+    class WritePrivateProfileString
+      def call(args)
+        section, key, value, file = args
+        Win32API_Impl::IniFile.write(file, section, key, value) ? 1 : 0
+      end
+    end
+    WritePrivateProfileStringA = WritePrivateProfileString
+  end
+
+  # Names and values stay bytes, because the file and the script can use
+  # different encodings.
+  module IniFile
+    SECTION = /\A\s*\[(.*)\]/n.freeze
+
+    # Nil for a missing file, section, or key.
+    def self.read(file, section, key)
+      return nil unless strings?(file, section, key)
+
+      lines = read_lines(find_path(file))
+      row = find_rows(lines, section, key).first
+      row && lines[row].split('=', 2).last.strip.sub(/\A(["'])(.*)\1\z/n, '\2')
+    rescue StandardError
+      nil
+    end
+
+    def self.write(file, section, key, value)
+      return false unless strings?(file, section, key, value)
+
+      path = find_path(file)
+      lines = read_lines(path)
+      row, last = find_rows(lines, section, key)
+      entry = "#{cut(key)}=#{cut(value)}\r\n"
+      if row
+        lines[row] = entry
+      else
+        lines[-1] += "\r\n" unless lines.empty? || lines[-1][-1, 1] == "\n"
+        last ? lines.insert(last + 1, entry) : lines.push("[#{cut(section)}]\r\n", entry)
+      end
+      # rubocop:disable Style/FileWrite -- File.binwrite is absent on Ruby 1.8.
+      File.open(path, 'wb') { |io| io.write(lines.join) }
+      # rubocop:enable Style/FileWrite
+      true
+    rescue StandardError
+      false
+    end
+
+    def self.strings?(*args)
+      args.all? { |arg| arg.is_a?(String) } # rubocop:disable Style/PredicateWithKind -- all? takes no class on Ruby 1.8
+    end
+
+    # A game can name a file only in its own folder or in its save folder.
+    def self.find_path(file)
+      file = file.encode('UTF-8') if defined?(Encoding)
+      path = MKXPSafeWrite.absolute(file[/\A[^\0]*/].tr('\\', '/'))
+      raise Errno::EACCES, path unless MKXPSaveFS.split_case_prefix(path).first
+
+      path
+    end
+
+    def self.read_lines(path)
+      # rubocop:disable Style/FileRead -- File.binread is absent on Ruby 1.8.
+      File.open(path, 'rb', &:read).scan(/.*\n|.+/n)
+      # rubocop:enable Style/FileRead
+    rescue Errno::ENOENT
+      []
+    end
+
+    # The line of the key, and the last line of its section that is not
+    # blank. Windows looks only in the first section with the name.
+    def self.find_rows(lines, section, key)
+      last = nil
+      lines.each_with_index do |line, i|
+        if (name = line[SECTION, 1])
+          break if last
+
+          last = i if same_name?(name, section)
+        elsif last
+          return [i, last] if line.include?('=') && same_name?(line.split('=', 2).first, key)
+
+          last = i unless line.strip.empty?
+        end
+      end
+      [nil, last]
+    end
+
+    def self.same_name?(name, asked)
+      name.strip.casecmp(cut(asked)).zero?
+    end
+
+    def self.cut(text)
+      text.unpack('Z*').first.strip
+    end
   end
 
   # There is no Windows registry here, so a key lookup must fail the
