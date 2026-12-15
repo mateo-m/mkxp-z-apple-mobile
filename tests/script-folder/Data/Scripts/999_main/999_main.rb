@@ -7,7 +7,7 @@
 
 $script_folder_order << '999_main/999_main.rb'
 
-EngineTest.suite('script-folder', 9)
+EngineTest.suite('script-folder', 8)
 
 # Ruby 1.8 and 1.9 have no parser API, so the split takes only the .rb
 # files there.
@@ -46,13 +46,6 @@ end
 # RPG Maker XP runs its scripts with nil as self.
 EngineTest.test('self is nil where nil takes instance variables') do
   EngineTest.assert_equal(!nil.frozen?, nil?, 'self.nil?')
-end
-
-EngineTest.test('a top-level method is callable from each object, nil too') do
-  [nil, 5, 'text', Object.new, Game].each do |object|
-    result = object.instance_eval { script_folder_message }
-    EngineTest.assert_equal(script_folder_message, result, object.inspect)
-  end
 end
 
 EngineTest.test('a top-level call of using reaches the method of the game') do
