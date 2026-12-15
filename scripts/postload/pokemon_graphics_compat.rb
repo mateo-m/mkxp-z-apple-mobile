@@ -95,12 +95,19 @@ module Graphics
     # when it yields nothing. Games that wrap snap_to_bitmap for
     # their own reasons (Daybreak returns Graphics.mkxp_snap_to_bitmap)
     # return a real bitmap, so the wrapper passes their result on.
+    #
+    # The wrapper replaces the method in the module that owns it. When
+    # a game prepends its own version, a wrapper on the singleton class
+    # sits below it, so the game's `super` calls the wrapper and the
+    # wrapper calls the game again, without end. Ruby 1.8 and 1.9 have
+    # no prepend, and 1.8 gives the wrong owner for an alias.
     game_snap = Graphics.method(:snap_to_bitmap) if Graphics.respond_to?(:snap_to_bitmap)
     native_snap = Graphics.instance_variable_get(:@__mkxp_native_snap_to_bitmap)
     if game_snap && native_snap && game_snap != native_snap
-      define_method(:snap_to_bitmap) do
+      owner = respond_to?(:prepend, true) ? game_snap.owner : self
+      owner.send(:define_method, :snap_to_bitmap) do |*args|
         captured = begin
-          game_snap.call
+          game_snap.call(*args)
         rescue StandardError
           nil
         end
