@@ -510,6 +510,7 @@ module IOS
   PB_DATA_TABLE_RE = /\APB[A-Z]/.freeze
   TOP_LEVEL_CONSTANT_RE = /^(?:(?:class|module)[ \t]+([A-Z]\w*)(?![\w:])|([A-Z]\w*)[ \t]*=(?![=~>]))/.freeze
   SECTION_FRAME_RE = /\A(?:(\d+):|Section(\d+):|\{(\d+)\}:)/.freeze
+  CONST_GET_FRAME_RE = /[`'#.]const_get'\z/.freeze
 
   # Name => index of the first section that declares it at column 0.
   # The VM outlives a game, so the table follows $RGSS_SCRIPTS.
@@ -619,6 +620,10 @@ class Module
     return false unless receiver
 
     position = _mkxp_const_get_position(receiver, names, inherit, name.to_s)
+    # The walk stops at a part that only a game const_missing resolves.
+    # A miss that const_get itself reports is then a later part, and a
+    # miss from code in the game const_missing has another caller.
+    position ||= names.rindex(name.to_s) if caller(2).first =~ ::IOS::CONST_GET_FRAME_RE
     return false unless position
 
     reaches_top_level = equal?(::Object) || (position.zero? && inherit)

@@ -90,6 +90,17 @@ assert_eq(LazyLibrary.const_get(:FmodEx), IOS::NullStub,
 assert_eq(LazyLibrary.const_get('Loaded::FmodEx'), IOS::NullStub,
           'a path through a game const_missing is the stub')
 
+# A game const_missing can return a module and define no constant.
+module SettingsLoader
+  def self.const_missing(_name)
+    Module.new { const_set(:SWI, 1) }
+  end
+end
+assert_eq(SettingsLoader.const_get('DynamicConfig::SWI'), 1,
+          'a setting of a module from a game const_missing resolves')
+assert_eq(name_error_of { SettingsLoader.const_get('DynamicConfig::Z') }, :name_error,
+          'a missing setting of a module from a game const_missing raises NameError')
+
 # The engine names each section "NNN:Name" when it evals it, and the
 # error alert names the script of the first backtrace frame.
 $RGSS_SCRIPTS = [
@@ -128,4 +139,4 @@ module PBItems; end
 frame = run_section(1, "begin\n  PBItems::NOPE\nrescue NameError => e\n  e.backtrace[0]\nend")
 assert_eq(frame[0, 11], '001:Caller:', 'the first frame of a PB* table miss is the game script')
 
-test_passed('test_const_get', 25)
+test_passed('test_const_get', 27)
