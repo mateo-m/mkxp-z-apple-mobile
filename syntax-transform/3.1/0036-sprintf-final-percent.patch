@@ -1,0 +1,40 @@
+# syntax-transform/3.1/0036-sprintf-final-percent.patch
+#
+# This file is part of mkxp.
+#
+# Copyright (C) 2026 The mkxp-z authors
+#
+# mkxp is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 2 of the License, or
+# (at your option) any later version.
+#
+# mkxp is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with mkxp.  If not, see <http://www.gnu.org/licenses/>.
+
+# In Ruby 2.4 and earlier, a lone `%` at the end of a format string prints
+# itself. Ruby 2.5 and later raise ArgumentError ("incomplete format
+# specifier"). So this line prints `95%` in Ruby 1.8:
+#
+#   print sprintf("%d%", 95)
+#
+# A lone `%` before a newline or a NUL still prints itself in Ruby 3.1. The end
+# of the string reaches that same case, through the NUL that ends the buffer.
+
+--- a/sprintf.c
++++ b/sprintf.c
+@@ -268,7 +268,8 @@ rb_str_format(int argc, const VALUE *argv, VALUE fmt)
+ 	VALUE sym = Qnil;
+ 
+ 	for (t = p; t < end && *t != '%'; t++) ;
+-	if (t + 1 == end) {
++	/* If syntax transform is active and targeting Ruby <= 2.4, a lone `%` at the end prints itself */
++	if (t + 1 == end && !mkxp_ec_is_syntax_transform_active(2, 4, -1)) {
+ 	    rb_raise(rb_eArgError, "incomplete format specifier; use %%%% (double %%) instead");
+ 	}
+ 	PUSH(p, t - p);
