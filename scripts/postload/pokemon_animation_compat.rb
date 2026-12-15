@@ -8,19 +8,10 @@
 # one read them as nil and stopped the battle. Such a change now starts
 # from the values on the screen.
 module MkxpSkippedAnimationFrames
-  # rubocop:disable Metrics/ParameterLists -- the arguments that Essentials passes
-  def playTiming(frame, bg_graphic, bg_color, fo_graphic, fo_color, oldbg = [], oldfo = [], *rest)
-    __mkxp_save_start(frame, 2, bg_graphic, bg_color, oldbg)
-    __mkxp_save_start(frame, 4, fo_graphic, fo_color, oldfo)
-    super
-  end
+  def self.save_start(timing, frame, type, graphic, color, old) # rubocop:disable Metrics/ParameterLists
+    return unless old && old.empty?
 
-  private
-
-  def __mkxp_save_start(frame, type, graphic, color, old)
-    return unless old.empty?
-
-    running = @timing.any? do |i|
+    running = timing.any? do |i|
       i.timingType == type && i.frame < frame && frame <= i.frame + i.duration
     end
     return unless running
@@ -33,12 +24,19 @@ module MkxpSkippedAnimationFrames
       end
     )
   end
-  # rubocop:enable Metrics/ParameterLists
 end
 
-# Essentials before v21 counts frames, and skips none. Those that run on
-# a Ruby without prepend need no guard.
-if defined?(PBAnimation) &&
-   PBAnimation.method_defined?(:playTiming) && PBAnimation.respond_to?(:prepend, true)
-  PBAnimation.send(:prepend, MkxpSkippedAnimationFrames) # rubocop:disable Lint/SendWithMixinArgument -- private on Ruby 2.0
+# Not a prepend: a plugin that loads later and aliases playTiming would
+# alias the prepended method, and its super would call the plugin again
+# without end.
+if defined?(PBAnimation) && PBAnimation.method_defined?(:playTiming)
+  class PBAnimation
+    original = instance_method(:playTiming)
+    define_method(:playTiming) do |*args|
+      frame, bg_graphic, bg_color, fo_graphic, fo_color, oldbg, oldfo = args
+      MkxpSkippedAnimationFrames.save_start(@timing, frame, 2, bg_graphic, bg_color, oldbg)
+      MkxpSkippedAnimationFrames.save_start(@timing, frame, 4, fo_graphic, fo_color, oldfo)
+      original.bind(self).call(*args)
+    end
+  end
 end

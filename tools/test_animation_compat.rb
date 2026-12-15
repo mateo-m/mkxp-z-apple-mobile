@@ -79,4 +79,23 @@ end
 two = [Timing.new(1, 2, 2, 100, 40), Timing.new(6, 2, 2, 200, 80)]
 assert_eq(play([0, 2, 3, 6, 7], 2, nil, two).last, [150, 60], 'a second change starts from the first one')
 
-test_passed('test_animation_compat', 13)
+assert_eq(play([8], 2, nil), [[200, 100]], 'only the last frame of a change is drawn')
+
+layers = Array.new(4) { Layer.new(:bitmap, 3, 5, 0, Shade.new(20)) }
+oldbg = []
+animation = PBAnimation.new([Timing.new(4, 4, 2, 200, 100), Timing.new(1, 2, 4, 200, 100)])
+animation.playTiming(2, *layers, oldbg, [])
+layers[0].opacity = 100
+animation.playTiming(6, *layers, oldbg, [])
+assert_eq(oldbg, [3, 5, 100, Shade.new(20)], 'a change starts from the values on the screen at that time')
+
+class PBAnimation
+  alias plugin_playTiming playTiming
+
+  def playTiming(*args)
+    plugin_playTiming(*args)
+  end
+end
+assert_eq(play([3, 6, 8], 2, nil), [[0, 20], [100, 60], [200, 100]], 'a plugin that aliases playTiming later')
+
+test_passed('test_animation_compat', 16)
