@@ -13,7 +13,7 @@
 # Scripts.rxdata alone, so this game boots from Scripts.rxdata.
 # Run pack_scripts.rb first. See README.md.
 
-EngineTest.suite('legacy-methods', 6)
+EngineTest.suite('legacy-methods', 7)
 
 # Without this check the suite would still pass on a native Ruby 1.8
 # dispatch, where every method below is real and nothing under test
@@ -44,6 +44,12 @@ end
 EngineTest.test('Object#id returns the object id') do
   object = Object.new
   EngineTest.assert_equal(object.object_id, object.id, 'Object#id')
+end
+
+EngineTest.test('a lone % at the end of a format prints itself') do
+  EngineTest.assert_equal('95%', sprintf('%d%', 95), 'sprintf') # rubocop:disable Style/FormatString -- each name is under test
+  EngineTest.assert_equal('95%', format('%d%', 95), 'format')
+  EngineTest.assert_equal('95%', '%d%' % 95, 'String#%') # rubocop:disable Style/FormatString -- each name is under test
 end
 
 exit(EngineTest.finish.zero? ? 0 : 1)

@@ -276,6 +276,7 @@ void loadEnginePostloadsBeforeMain() {
         "pokemon_online_stubs",
         "pokemon_graphics_compat",
         "pokemon_delta_compat",
+        "pokemon_animation_compat",
         "essentials_using_compat",
         "nilclass_safe_stubs",
         "pokemon_windowskin_fix",
