@@ -178,4 +178,20 @@ Graphics.singleton_class.send(:prepend, GameFastForward)
   assert_eq(Graphics.snap_to_bitmap, :native_bitmap, 'a prepended snap_to_bitmap that returns nil falls back to native')
 end
 
-test_passed('test_graphics_compat', 14)
+# --- A prepended version with arguments ---
+module GameSizedSnap
+  def snap_to_bitmap(width = 1, height = 2)
+    [:sized, width, height]
+  end
+end
+Graphics.singleton_class.send(:prepend, GameSizedSnap)
+prev_verbose = $VERBOSE
+$VERBOSE = nil
+begin
+  load File.join(ROOT, 'scripts', 'postload', 'pokemon_graphics_compat.rb')
+ensure
+  $VERBOSE = prev_verbose
+end
+assert_eq(Graphics.snap_to_bitmap(5, 6), [:sized, 5, 6], 'a prepended snap_to_bitmap keeps its arguments')
+
+test_passed('test_graphics_compat', 15)
