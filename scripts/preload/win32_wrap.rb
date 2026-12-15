@@ -826,7 +826,9 @@ module Win32API_Impl
       def call(args)
         section, key, default, file = args
         value = Win32API_Impl::IniFile.read(file, section, key).to_s
-        value.empty? ? default.to_i : value.to_i
+        return default.to_i if value.empty?
+
+        value =~ /\A[+-]?0x/i ? value.hex : value.to_i
       end
     end
     GetPrivateProfileIntA = GetPrivateProfileInt
@@ -883,7 +885,11 @@ module Win32API_Impl
 
     # A game can name a file only in its own folder or in its save folder.
     def self.find_path(file)
-      file = file.encode('UTF-8') if defined?(Encoding)
+      if defined?(Encoding)
+        # The script text of a game that targets Ruby 1.8 is binary.
+        file = file.dup.force_encoding('UTF-8') if file.encoding == Encoding::ASCII_8BIT
+        file = file.encode('UTF-8')
+      end
       path = MKXPSafeWrite.absolute(file[/\A[^\0]*/].tr('\\', '/'))
       raise Errno::EACCES, path unless MKXPSaveFS.split_case_prefix(path).first
 

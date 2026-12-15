@@ -60,6 +60,9 @@ assert_eq(get_int('Volume', 'BGM', 100), 80, 'a number')
 assert_eq(get_int('VOLUME', 'bgm', 100), 80, 'section and key match in another case')
 assert_eq(get_int('Volume', 'SE', 100), -5, 'a negative number')
 assert_eq(get_int('Volume', 'ME', 100), 0, 'text that is not a number gives 0')
+seed("[Keys]\r\nUp=0x1E\r\n")
+assert_eq(get_int('Keys', 'Up', 0), 30, 'a hexadecimal number')
+seed(GAME_INI)
 assert_eq(get_int('Volume', 'BGS', 100), 100, 'an empty value gives the default number')
 assert_eq(get_string('Volume', 'BGS', 'on'), '', 'an empty value is empty text')
 assert_eq(get_string('Game', 'Title', ''), 'My Game', 'a text')
@@ -107,6 +110,10 @@ seed(GAME_INI)
 end
 assert_eq(content, GAME_INI, 'a write that fails keeps the file')
 
+# The script text of a game that targets Ruby 1.8 is binary.
+assert_eq(put('Volume', 'BGM', '30', './Réglages.ini'.b), 1, 'a write to a file name in raw bytes')
+assert_eq(get_int('Volume', 'BGM', 100, './Réglages.ini'), 30, 'the file has the same name in UTF-8')
+
 # --- the file stays in the folders of the game ---
 outside = File.join(WORK, 'Outside.ini')
 File.binwrite(outside, GAME_INI)
@@ -133,4 +140,4 @@ end
   assert_true(Win32API.new('kernel32', name, '', '').instance_variable_defined?(:@mkxp_wrap_impl), name)
 end
 
-test_passed('test_win32_ini', 45)
+test_passed('test_win32_ini', 48)
