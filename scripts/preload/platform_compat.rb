@@ -275,8 +275,11 @@ if defined?(Encoding) && !ENV.respond_to?(:_mkxp_orig_get)
       MkxpPath.utf8(_mkxp_orig_get(name))
     end
 
-    def fetch(*args, &block)
-      MkxpPath.utf8(_mkxp_orig_fetch(*args, &block))
+    # A default for a missing name stays as the game gave it.
+    def fetch(name, *args, &block)
+      return _mkxp_orig_fetch(name, *args, &block) unless key?(name)
+
+      MkxpPath.utf8(_mkxp_orig_fetch(name))
     end
   end
 end

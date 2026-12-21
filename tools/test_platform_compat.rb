@@ -89,6 +89,11 @@ assert_eq(MkxpPath.utf8(invalid).encoding, Encoding::ASCII_8BIT, 'a value that i
 ENV['MKXP_TEST_NAME'] = "Pok\u00e9mon"
 assert_eq(ENV['MKXP_TEST_NAME'].encoding, Encoding::UTF_8, 'ENV[] gives UTF-8')
 assert_eq(ENV.fetch('MKXP_TEST_NAME').encoding, Encoding::UTF_8, 'ENV.fetch gives UTF-8')
+fallback = "\xff".dup.force_encoding(Encoding::ASCII_8BIT)
+assert_eq(ENV.fetch('MKXP_TEST_MISSING', fallback).equal?(fallback), true,
+          'ENV.fetch gives back the default as it is')
+assert_eq(ENV.fetch('MKXP_TEST_MISSING') { fallback }.equal?(fallback), true,
+          'ENV.fetch gives back the block value')
 
 # --- A failed save names the value that stopped it ---
 class Game_Variables
@@ -320,4 +325,4 @@ assert_eq(line.include?('Array[0]@bad = a Proc'), true, "a Numeric subclass is w
 line = logged_for([proc {}] + Array.new(300_000) { |i| i.to_s })
 assert_eq(line.include?('too many to search'), true, "a huge value stops the search: #{line}")
 
-test_passed('test_platform_compat', 37)
+test_passed('test_platform_compat', 39)
