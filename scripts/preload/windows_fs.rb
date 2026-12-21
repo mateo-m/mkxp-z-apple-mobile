@@ -1613,7 +1613,7 @@ class << Dir
     MKXPSaveFS.recover_saves_for_glob(patterns)
     options = patterns.last.is_a?(Hash) ? [patterns.pop] : []
     found = if MKXPSaveFS.glob_unsorted?(options)
-              _mkxp_orig_brackets(*patterns, *options)
+              _mkxp_orig_brackets(*(patterns + options))
             else
               MKXPSaveFS.windows_glob(patterns) { |one| _mkxp_orig_brackets(one, *options) }
             end
