@@ -249,7 +249,7 @@ unless defined?(MKXPSaveFS)
     # The flags come as the second argument, or as flags: on Ruby 3.
     def glob_flags(args)
       options = args.last
-      return options[:flags] || 0 if options.is_a?(Hash)
+      return options[:flags] if options.is_a?(Hash) && options[:flags]
 
       args.first.is_a?(Integer) ? args.first : 0
     end
