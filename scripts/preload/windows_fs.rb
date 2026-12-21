@@ -203,6 +203,22 @@ unless defined?(MKXPSaveFS)
       entries.reject { |entry| safe_write_entry?(entry) }
     end
 
+    # Windows gives the paths of a glob in the order of their names
+    # with each letter in upper case, folder by folder. iOS gives them
+    # in the order that the file system keeps. Games that load their
+    # scripts from a glob need the Windows order, so that Base.rb
+    # loads before Base_Child.rb, which subclasses a class of it.
+    def windows_order(paths)
+      return paths unless paths.is_a?(Array)
+
+      paths.sort_by do |path|
+        name = path.to_s.dup
+        # upcase raises on a name that is not valid UTF-8.
+        name.force_encoding('BINARY') if name.respond_to?(:force_encoding)
+        name.upcase.split('/')
+      end
+    end
+
     def list_entries(target, entries)
       save_root_target?(target) ? filter_dir_entries(entries) : filter_safe_write_entries(entries)
     end
@@ -1512,7 +1528,7 @@ class << Dir
   # enumeration and the open that follows see the same folder.
   def glob(pattern, *args, &block)
     MKXPSaveFS.recover_saves_for_glob(pattern)
-    found = MKXPSaveFS.filter_safe_write_entries(_mkxp_orig_glob(pattern, *args))
+    found = MKXPSaveFS.windows_order(MKXPSaveFS.filter_safe_write_entries(_mkxp_orig_glob(pattern, *args)))
     return found unless block
 
     found.each(&block)
@@ -1525,7 +1541,7 @@ class << Dir
   # Dir[] shares glob's recovery. Ancient slot pickers use both.
   def [](*patterns)
     MKXPSaveFS.recover_saves_for_glob(patterns)
-    MKXPSaveFS.filter_safe_write_entries(_mkxp_orig_brackets(*patterns))
+    MKXPSaveFS.windows_order(MKXPSaveFS.filter_safe_write_entries(_mkxp_orig_brackets(*patterns)))
   end
   ruby2_keywords :[] if respond_to?(:ruby2_keywords, true)
 

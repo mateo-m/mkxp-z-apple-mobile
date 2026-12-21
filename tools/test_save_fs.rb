@@ -688,4 +688,16 @@ Dir.chdir(GAME) do
   load_windows_fs!(false)
 end
 
-test_passed('test_save_fs', 409)
+# --- Globs list paths in the Windows order ---
+# A game that loads its scripts from a glob needs Base.rb to load
+# before Base_Child.rb.
+scripts = File.join(GAME, 'Scripts')
+FileUtils.mkdir_p(scripts)
+%w[Base_Child.rb b.rb Base.rb A.rb].each { |name| File.write(File.join(scripts, name), '') }
+windows_order = %w[A.rb b.rb Base.rb Base_Child.rb]
+assert_eq(Dir.glob(File.join(scripts, '*')).map { |path| File.basename(path) }, windows_order,
+          'glob lists names in the Windows order')
+assert_eq(Dir[File.join(scripts, '*')].map { |path| File.basename(path) }, windows_order,
+          'Dir[] lists names in the Windows order')
+
+test_passed('test_save_fs', 411)
