@@ -76,6 +76,31 @@ assert_eq(System.mouse_in_window, false, 'System.mouse_in_window follows Input.m
 
 assert_eq(ENV['TEMP'], "#{USERDATA}/tmp", 'ENV TEMP is the app temp folder from TMPDIR')
 
+assert_eq(File.directory?(File.join(USERDATA, 'AppData', 'Roaming')), true,
+          'the profile has AppData/Roaming, where games make their save folder')
+
+# The engine starts Ruby with no locale, so ENV gives a value with an
+# accented letter as binary.
+binary = "Pok\u00e9mon".dup.force_encoding(Encoding::ASCII_8BIT)
+assert_eq(MkxpPath.utf8(binary).encoding, Encoding::UTF_8, 'a binary ENV value reads as UTF-8')
+assert_eq("\u00e9: #{MkxpPath.utf8(binary)}", "\u00e9: Pok\u00e9mon", 'the value joins UTF-8 text')
+invalid = "\xff".dup.force_encoding(Encoding::ASCII_8BIT)
+assert_eq(MkxpPath.utf8(invalid).encoding, Encoding::ASCII_8BIT, 'a value that is not UTF-8 stays binary')
+ENV['MKXP_TEST_NAME'] = "Pok\u00e9mon"
+assert_eq(ENV['MKXP_TEST_NAME'].encoding, Encoding::UTF_8, 'ENV[] gives UTF-8')
+assert_eq(ENV.fetch('MKXP_TEST_NAME').encoding, Encoding::UTF_8, 'ENV.fetch gives UTF-8')
+fallback = "\xff".dup.force_encoding(Encoding::ASCII_8BIT)
+assert_eq(ENV.fetch('MKXP_TEST_MISSING', fallback).equal?(fallback), true,
+          'ENV.fetch gives back the default as it is')
+assert_eq(ENV.fetch('MKXP_TEST_MISSING') { fallback }.equal?(fallback), true,
+          'ENV.fetch gives back the block value')
+too_many = begin
+  ENV.fetch('MKXP_TEST_NAME', 'a', 'b')
+rescue ArgumentError
+  :raised
+end
+assert_eq(too_many, :raised, 'ENV.fetch with too many arguments raises like Ruby')
+
 # --- A failed save names the value that stopped it ---
 class Game_Variables
   def initialize
@@ -306,4 +331,4 @@ assert_eq(line.include?('Array[0]@bad = a Proc'), true, "a Numeric subclass is w
 line = logged_for([proc {}] + Array.new(300_000) { |i| i.to_s })
 assert_eq(line.include?('too many to search'), true, "a huge value stops the search: #{line}")
 
-test_passed('test_platform_compat', 30)
+test_passed('test_platform_compat', 40)
