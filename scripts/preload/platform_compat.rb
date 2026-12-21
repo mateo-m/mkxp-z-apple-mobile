@@ -178,6 +178,13 @@ module MkxpPath
 
     p.end_with?('/', '\\') ? p : "#{p}/"
   end
+
+  def utf8(value)
+    return value unless value.is_a?(String) && value.encoding != Encoding::UTF_8
+
+    text = value.dup.force_encoding(Encoding::UTF_8)
+    text.valid_encoding? ? text : value
+  end
 end
 
 if defined?(System) && System.respond_to?(:data_directory) && !System.respond_to?(:_mkxp_orig_data_directory)
@@ -240,6 +247,39 @@ ENV['PROCESSOR_IDENTIFIER'] ||= 'Intel64 Family6'
 ENV['PROCESSOR_LEVEL']      ||= '6'
 ENV['PROCESSOR_REVISION']   ||= '2a07'
 ENV['AV_APPDATA']           ||= userdata
+
+# Windows always has these folders in the profile. Games make their
+# save folder in one of them with Dir.mkdir, which needs the parent.
+if save_root
+  %w[AppData AppData/Roaming AppData/Local AppData/LocalLow].each do |dir|
+    path = File.join(userdata, dir)
+    begin
+      Dir.mkdir(path) unless File.directory?(path)
+    rescue SystemCallError
+      nil
+    end
+  end
+end
+
+# Windows gives ENV values in UTF-8. Ruby gives them in the encoding of
+# the locale, and the engine starts Ruby with none, so a value with an
+# accented letter comes back as binary. A game that joins such a path
+# to UTF-8 text, like an error message, raises
+# Encoding::CompatibilityError.
+if defined?(Encoding) && !ENV.respond_to?(:_mkxp_orig_get)
+  class << ENV
+    alias _mkxp_orig_get []
+    alias _mkxp_orig_fetch fetch
+
+    def [](name)
+      MkxpPath.utf8(_mkxp_orig_get(name))
+    end
+
+    def fetch(*args, &block)
+      MkxpPath.utf8(_mkxp_orig_fetch(*args, &block))
+    end
+  end
+end
 
 # --- Float bitwise-op monkey-patches ---
 # RGSS scripts occasionally do `x ^ 2` when they mean `x ** 2` (a
