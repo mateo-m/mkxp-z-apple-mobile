@@ -94,6 +94,12 @@ assert_eq(ENV.fetch('MKXP_TEST_MISSING', fallback).equal?(fallback), true,
           'ENV.fetch gives back the default as it is')
 assert_eq(ENV.fetch('MKXP_TEST_MISSING') { fallback }.equal?(fallback), true,
           'ENV.fetch gives back the block value')
+too_many = begin
+  ENV.fetch('MKXP_TEST_NAME', 'a', 'b')
+rescue ArgumentError
+  :raised
+end
+assert_eq(too_many, :raised, 'ENV.fetch with too many arguments raises like Ruby')
 
 # --- A failed save names the value that stopped it ---
 class Game_Variables
@@ -325,4 +331,4 @@ assert_eq(line.include?('Array[0]@bad = a Proc'), true, "a Numeric subclass is w
 line = logged_for([proc {}] + Array.new(300_000) { |i| i.to_s })
 assert_eq(line.include?('too many to search'), true, "a huge value stops the search: #{line}")
 
-test_passed('test_platform_compat', 39)
+test_passed('test_platform_compat', 40)

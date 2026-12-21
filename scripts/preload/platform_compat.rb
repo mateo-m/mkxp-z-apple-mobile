@@ -279,7 +279,7 @@ if defined?(Encoding) && !ENV.respond_to?(:_mkxp_orig_get)
     def fetch(name, *args, &block)
       return _mkxp_orig_fetch(name, *args, &block) unless key?(name)
 
-      MkxpPath.utf8(_mkxp_orig_fetch(name))
+      MkxpPath.utf8(_mkxp_orig_fetch(name, *args, &block))
     end
   end
 end
