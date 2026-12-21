@@ -734,8 +734,10 @@ by_bytes = MKXPSaveFS.windows_upcase("\xC3\xA9\xFF.rb".dup.force_encoding('BINAR
 assert_eq(by_bytes.bytes.to_a, "\xC3\x89\xFF.RB".bytes.to_a, 'the bytes of an accented letter fold too')
 noescape = in_scripts(Dir.glob(File.join(scripts, '{x\\,b,A}.rb'), File::FNM_NOESCAPE))
 assert_eq(noescape, %w[b.rb A.rb], 'a backslash splits a brace with FNM_NOESCAPE')
+keyword = in_scripts(Dir.glob(File.join(scripts, '{x\\,b,A}.rb'), :flags => File::FNM_NOESCAPE))
+assert_eq(keyword, %w[b.rb A.rb], 'a backslash splits a brace with flags: FNM_NOESCAPE')
 unsorted = Dir._mkxp_orig_glob(File.join(scripts, '*'), :sort => false)
 assert_eq(Dir.glob(File.join(scripts, '*'), :sort => false), unsorted, 'glob keeps the order of sort: false')
 assert_eq(Dir[File.join(scripts, '*'), :sort => false], unsorted, 'Dir[] keeps the order of sort: false')
 
-test_passed('test_save_fs', 423)
+test_passed('test_save_fs', 424)

@@ -246,6 +246,14 @@ unless defined?(MKXPSaveFS)
       found
     end
 
+    # The flags come as the second argument, or as flags: on Ruby 3.
+    def glob_flags(args)
+      options = args.last
+      return options[:flags] || 0 if options.is_a?(Hash)
+
+      args.first.is_a?(Integer) ? args.first : 0
+    end
+
     # Ruby 3 takes sort: false for the order of the file system.
     def glob_unsorted?(args)
       options = args.last
@@ -1599,7 +1607,8 @@ class << Dir
     found = if MKXPSaveFS.glob_unsorted?(args)
               _mkxp_orig_glob(pattern, *args)
             else
-              MKXPSaveFS.windows_glob(pattern, args.first) { |one| _mkxp_orig_glob(one, *args) }
+              flags = MKXPSaveFS.glob_flags(args)
+              MKXPSaveFS.windows_glob(pattern, flags) { |one| _mkxp_orig_glob(one, *args) }
             end
     found = MKXPSaveFS.filter_safe_write_entries(found)
     return found unless block
