@@ -203,6 +203,95 @@ unless defined?(MKXPSaveFS)
       entries.reject { |entry| safe_write_entry?(entry) }
     end
 
+    # Windows gives the paths of a glob in the order of their names
+    # with each letter in upper case, folder by folder. iOS gives them
+    # in the order that the file system keeps. Games that load their
+    # scripts from a glob need the Windows order, so that Base.rb
+    # loads before Base_Child.rb, which subclasses a class of it.
+    def windows_order(paths)
+      return paths unless paths.is_a?(Array)
+
+      paths.sort_by { |path| [windows_upcase(path.to_s).split('/'), path.to_s] }
+    end
+
+    # NTFS maps each letter to one capital letter, and a name that is
+    # not valid UTF-8 compares by its bytes. Ruby 1.8 and 1.9 capitalize
+    # only ASCII, so the Latin-1 letters get their capitals here: in
+    # UTF-8 each one is 0x20 below its small letter in the second byte.
+    def windows_upcase(name)
+      if name.respond_to?(:encoding) && name.encoding == Encoding::UTF_8 && name.valid_encoding? &&
+         "\u00e9".upcase != "\u00e9"
+        upper = name.upcase
+        return upper if upper.length == name.length
+
+        return name.each_char.map { |char| (one = char.upcase).length == 1 ? one : char }.join
+      end
+      bytes = name.dup
+      bytes.force_encoding('BINARY') if bytes.respond_to?(:force_encoding)
+      bytes.upcase.gsub(/\xC3[\xA0-\xB6\xB8-\xBE]/n) do |pair|
+        pair[0, 1] + (pair[1, 1].unpack('C')[0] - 0x20).chr
+      end
+    end
+
+    # Each pattern keeps its place, and so does each alternative of a
+    # brace, as on Windows. The paths of each one sort on their own.
+    def windows_glob(patterns, flags = 0)
+      list = patterns.is_a?(Array) ? patterns : [patterns]
+      escape = !flags.is_a?(Integer) || (flags & File::FNM_NOESCAPE).zero?
+      found = []
+      list.each do |pattern|
+        alternatives = pattern.is_a?(String) ? brace_alternatives(pattern, escape) : [pattern]
+        alternatives.each { |one| found.concat(windows_order(yield(one))) }
+      end
+      found
+    end
+
+    # The flags come as the second argument, or as flags: on Ruby 3.
+    def glob_flags(args)
+      options = args.last
+      return options[:flags] if options.is_a?(Hash) && options[:flags]
+
+      args.first.is_a?(Integer) ? args.first : 0
+    end
+
+    # Ruby 3 takes sort: false for the order of the file system.
+    def glob_unsorted?(args)
+      options = args.last
+      options.is_a?(Hash) && options.key?(:sort) && !options[:sort]
+    end
+
+    # "a{b,c{d,e}}f" gives abf, acdf and acef, in that order.
+    def brace_alternatives(pattern, escape = true)
+      depth = 0
+      start = nil
+      commas = []
+      index = 0
+      while index < pattern.length
+        char = pattern[index, 1]
+        if char == '\\' && escape
+          index += 1
+        elsif char == '{'
+          start = index if depth.zero?
+          depth += 1
+        elsif char == ',' && depth == 1
+          commas << index
+        elsif char == '}' && depth > 0
+          depth -= 1
+          return expand_brace(pattern, start, commas, index, escape) if depth.zero?
+        end
+        index += 1
+      end
+      [pattern]
+    end
+
+    def expand_brace(pattern, start, commas, finish, escape)
+      head = pattern[0, start]
+      tail = pattern[(finish + 1)..-1]
+      bounds = [start] + commas + [finish]
+      parts = (0...(bounds.length - 1)).map { |i| pattern[(bounds[i] + 1)...bounds[i + 1]] }
+      parts.inject([]) { |all, part| all.concat(brace_alternatives(head + part + tail, escape)) }
+    end
+
     def list_entries(target, entries)
       save_root_target?(target) ? filter_dir_entries(entries) : filter_safe_write_entries(entries)
     end
@@ -1515,7 +1604,13 @@ class << Dir
   # enumeration and the open that follows see the same folder.
   def glob(pattern, *args, &block)
     MKXPSaveFS.recover_saves_for_glob(pattern)
-    found = MKXPSaveFS.filter_safe_write_entries(_mkxp_orig_glob(pattern, *args))
+    found = if MKXPSaveFS.glob_unsorted?(args)
+              _mkxp_orig_glob(pattern, *args)
+            else
+              flags = MKXPSaveFS.glob_flags(args)
+              MKXPSaveFS.windows_glob(pattern, flags) { |one| _mkxp_orig_glob(one, *args) }
+            end
+    found = MKXPSaveFS.filter_safe_write_entries(found)
     return found unless block
 
     found.each(&block)
@@ -1528,7 +1623,13 @@ class << Dir
   # Dir[] shares glob's recovery. Ancient slot pickers use both.
   def [](*patterns)
     MKXPSaveFS.recover_saves_for_glob(patterns)
-    MKXPSaveFS.filter_safe_write_entries(_mkxp_orig_brackets(*patterns))
+    options = patterns.last.is_a?(Hash) ? [patterns.pop] : []
+    found = if MKXPSaveFS.glob_unsorted?(options)
+              _mkxp_orig_brackets(*(patterns + options))
+            else
+              MKXPSaveFS.windows_glob(patterns) { |one| _mkxp_orig_brackets(one, *options) }
+            end
+    MKXPSaveFS.filter_safe_write_entries(found)
   end
   ruby2_keywords :[] if respond_to?(:ruby2_keywords, true)
 

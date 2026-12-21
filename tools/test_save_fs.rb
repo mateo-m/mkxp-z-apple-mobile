@@ -690,4 +690,56 @@ Dir.chdir(GAME) do
   load_windows_fs!(false)
 end
 
-test_passed('test_save_fs', 410)
+# --- Globs list paths in the Windows order ---
+# A game that loads its scripts from a glob needs Base.rb to load
+# before Base_Child.rb.
+scripts = File.join(GAME, 'Scripts')
+FileUtils.mkdir_p(scripts)
+%w[Base_Child.rb b.rb Base.rb A.rb].each { |name| File.write(File.join(scripts, name), '') }
+windows_order = %w[A.rb b.rb Base.rb Base_Child.rb]
+assert_eq(Dir.glob(File.join(scripts, '*')).map { |path| File.basename(path) }, windows_order,
+          'glob lists names in the Windows order')
+assert_eq(Dir[File.join(scripts, '*')].map { |path| File.basename(path) }, windows_order,
+          'Dir[] lists names in the Windows order')
+
+# Windows puts the capital of an accented letter in the same place.
+%W[\u00c9_Child.rb \u00e9.rb].each { |name| File.write(File.join(scripts, name), '') }
+accented = Dir.glob(File.join(scripts, '*')).map { |path| File.basename(path) }.last(2)
+assert_eq(accented, %W[\u00e9.rb \u00c9_Child.rb], 'glob folds accented letters like Windows')
+%W[\u00c9_Child.rb \u00e9.rb].each { |name| File.delete(File.join(scripts, name)) }
+
+# The order of the patterns and of the alternatives of a brace stays.
+def in_scripts(paths)
+  paths.map { |path| File.basename(path) }
+end
+
+assert_eq(in_scripts(Dir.glob([File.join(scripts, 'b.rb'), File.join(scripts, 'A.rb')])), %w[b.rb A.rb],
+          'glob keeps the order of its patterns')
+assert_eq(in_scripts(Dir[File.join(scripts, 'b.rb'), File.join(scripts, 'A.rb')]), %w[b.rb A.rb],
+          'Dir[] keeps the order of its patterns')
+assert_eq(in_scripts(Dir.glob(File.join(scripts, '{b,A}.rb'))), %w[b.rb A.rb],
+          'glob keeps the order of the alternatives of a brace')
+assert_eq(in_scripts(Dir.glob('*.rb', :base => scripts)), %w[A.rb b.rb Base.rb Base_Child.rb],
+          'glob sorts with a base folder')
+%w[b.txt A.txt].each { |name| File.write(File.join(scripts, name), '') }
+by_alternative = %w[A.txt b.txt A.rb b.rb Base.rb Base_Child.rb]
+assert_eq(in_scripts(Dir.glob(File.join(scripts, '*.{txt,rb}'))), by_alternative,
+          'glob sorts the paths of each alternative of a brace')
+assert_eq(in_scripts(Dir[File.join(scripts, '*.{txt,rb}')]), by_alternative,
+          'Dir[] sorts the paths of each alternative of a brace')
+%w[b.txt A.txt].each { |name| File.delete(File.join(scripts, name)) }
+
+# Ruby 1.8 and 1.9, and a name that is not valid UTF-8, fold by bytes.
+by_bytes = MKXPSaveFS.windows_upcase("\xC3\xA9\xFF.rb".dup.force_encoding('BINARY'))
+assert_eq(by_bytes.bytes.to_a, "\xC3\x89\xFF.RB".bytes.to_a, 'the bytes of an accented letter fold too')
+noescape = in_scripts(Dir.glob(File.join(scripts, '{x\\,b,A}.rb'), File::FNM_NOESCAPE))
+assert_eq(noescape, %w[b.rb A.rb], 'a backslash splits a brace with FNM_NOESCAPE')
+keyword = in_scripts(Dir.glob(File.join(scripts, '{x\\,b,A}.rb'), :flags => File::FNM_NOESCAPE))
+assert_eq(keyword, %w[b.rb A.rb], 'a backslash splits a brace with flags: FNM_NOESCAPE')
+mixed = Dir.glob('{x\\,b,A}.rb', File::FNM_NOESCAPE, :base => scripts)
+assert_eq(mixed, %w[b.rb A.rb], 'a backslash splits a brace with FNM_NOESCAPE and base:')
+unsorted = Dir._mkxp_orig_glob(File.join(scripts, '*'), :sort => false)
+assert_eq(Dir.glob(File.join(scripts, '*'), :sort => false), unsorted, 'glob keeps the order of sort: false')
+assert_eq(Dir[File.join(scripts, '*'), :sort => false], unsorted, 'Dir[] keeps the order of sort: false')
+
+test_passed('test_save_fs', 425)
