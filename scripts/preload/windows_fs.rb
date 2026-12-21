@@ -211,11 +211,28 @@ unless defined?(MKXPSaveFS)
     def windows_order(paths)
       return paths unless paths.is_a?(Array)
 
-      paths.sort_by do |path|
-        name = path.to_s.dup
-        # upcase raises on a name that is not valid UTF-8.
-        name.force_encoding('BINARY') if name.respond_to?(:force_encoding)
-        name.upcase.split('/')
+      paths.sort_by { |path| [windows_upcase(path.to_s).split('/'), path.to_s] }
+    end
+
+    # NTFS maps each letter to one capital letter, and a name that is
+    # not valid UTF-8 compares by its bytes.
+    def windows_upcase(name)
+      return name.upcase unless name.respond_to?(:valid_encoding?)
+      return name.dup.force_encoding('BINARY').upcase unless name.valid_encoding?
+
+      upper = name.upcase
+      return upper if upper.length == name.length
+
+      name.each_char.map { |char| (one = char.upcase).length == 1 ? one : char }.join
+    end
+
+    # Each pattern keeps its place, and so does each alternative of a
+    # brace, as on Windows. Only the paths of one plain pattern sort.
+    def windows_glob(patterns)
+      list = patterns.is_a?(Array) ? patterns : [patterns]
+      list.inject([]) do |found, pattern|
+        paths = yield(pattern)
+        found.concat(pattern.to_s.include?('{') ? paths : windows_order(paths))
       end
     end
 
@@ -1528,7 +1545,8 @@ class << Dir
   # enumeration and the open that follows see the same folder.
   def glob(pattern, *args, &block)
     MKXPSaveFS.recover_saves_for_glob(pattern)
-    found = MKXPSaveFS.windows_order(MKXPSaveFS.filter_safe_write_entries(_mkxp_orig_glob(pattern, *args)))
+    found = MKXPSaveFS.windows_glob(pattern) { |one| _mkxp_orig_glob(one, *args) }
+    found = MKXPSaveFS.filter_safe_write_entries(found)
     return found unless block
 
     found.each(&block)
@@ -1541,7 +1559,9 @@ class << Dir
   # Dir[] shares glob's recovery. Ancient slot pickers use both.
   def [](*patterns)
     MKXPSaveFS.recover_saves_for_glob(patterns)
-    MKXPSaveFS.windows_order(MKXPSaveFS.filter_safe_write_entries(_mkxp_orig_brackets(*patterns)))
+    options = patterns.last.is_a?(Hash) ? [patterns.pop] : []
+    found = MKXPSaveFS.windows_glob(patterns) { |one| _mkxp_orig_brackets(one, *options) }
+    MKXPSaveFS.filter_safe_write_entries(found)
   end
   ruby2_keywords :[] if respond_to?(:ruby2_keywords, true)
 

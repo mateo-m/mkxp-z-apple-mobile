@@ -700,4 +700,24 @@ assert_eq(Dir.glob(File.join(scripts, '*')).map { |path| File.basename(path) }, 
 assert_eq(Dir[File.join(scripts, '*')].map { |path| File.basename(path) }, windows_order,
           'Dir[] lists names in the Windows order')
 
-test_passed('test_save_fs', 411)
+# Windows puts the capital of an accented letter in the same place.
+%W[\u00c9_Child.rb \u00e9.rb].each { |name| File.write(File.join(scripts, name), '') }
+accented = Dir.glob(File.join(scripts, '*')).map { |path| File.basename(path) }.last(2)
+assert_eq(accented, %W[\u00e9.rb \u00c9_Child.rb], 'glob folds accented letters like Windows')
+%W[\u00c9_Child.rb \u00e9.rb].each { |name| File.delete(File.join(scripts, name)) }
+
+# The order of the patterns and of the alternatives of a brace stays.
+def in_scripts(paths)
+  paths.map { |path| File.basename(path) }
+end
+
+assert_eq(in_scripts(Dir.glob([File.join(scripts, 'b.rb'), File.join(scripts, 'A.rb')])), %w[b.rb A.rb],
+          'glob keeps the order of its patterns')
+assert_eq(in_scripts(Dir[File.join(scripts, 'b.rb'), File.join(scripts, 'A.rb')]), %w[b.rb A.rb],
+          'Dir[] keeps the order of its patterns')
+assert_eq(in_scripts(Dir.glob(File.join(scripts, '{b,A}.rb'))), %w[b.rb A.rb],
+          'glob keeps the order of the alternatives of a brace')
+assert_eq(in_scripts(Dir.glob('*.rb', :base => scripts)), %w[A.rb b.rb Base.rb Base_Child.rb],
+          'glob sorts with a base folder')
+
+test_passed('test_save_fs', 416)
