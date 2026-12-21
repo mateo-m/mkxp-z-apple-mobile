@@ -215,11 +215,15 @@ unless defined?(MKXPSaveFS)
     end
 
     # NTFS maps each letter to one capital letter, and a name that is
-    # not valid UTF-8 compares by its bytes.
+    # not valid UTF-8 compares by its bytes. Ruby 1.9 capitalizes only
+    # ASCII, so the Latin-1 letters get their capitals here.
     def windows_upcase(name)
       return name.upcase unless name.respond_to?(:valid_encoding?)
       return name.dup.force_encoding('BINARY').upcase unless name.valid_encoding?
 
+      if name.encoding == Encoding::UTF_8 && "\u00e9".upcase == "\u00e9"
+        name = name.tr("\u00e0-\u00f6\u00f8-\u00fe", "\u00c0-\u00d6\u00d8-\u00de")
+      end
       upper = name.upcase
       return upper if upper.length == name.length
 
@@ -227,13 +231,47 @@ unless defined?(MKXPSaveFS)
     end
 
     # Each pattern keeps its place, and so does each alternative of a
-    # brace, as on Windows. Only the paths of one plain pattern sort.
+    # brace, as on Windows. The paths of each one sort on their own.
     def windows_glob(patterns)
       list = patterns.is_a?(Array) ? patterns : [patterns]
-      list.inject([]) do |found, pattern|
-        paths = yield(pattern)
-        found.concat(pattern.to_s.include?('{') ? paths : windows_order(paths))
+      found = []
+      list.each do |pattern|
+        alternatives = pattern.is_a?(String) ? brace_alternatives(pattern) : [pattern]
+        alternatives.each { |one| found.concat(windows_order(yield(one))) }
       end
+      found
+    end
+
+    # "a{b,c{d,e}}f" gives abf, acdf and acef, in that order.
+    def brace_alternatives(pattern)
+      depth = 0
+      start = nil
+      commas = []
+      index = 0
+      while index < pattern.length
+        char = pattern[index, 1]
+        if char == '\\'
+          index += 1
+        elsif char == '{'
+          start = index if depth.zero?
+          depth += 1
+        elsif char == ',' && depth == 1
+          commas << index
+        elsif char == '}' && depth > 0
+          depth -= 1
+          return expand_brace(pattern, start, commas, index) if depth.zero?
+        end
+        index += 1
+      end
+      [pattern]
+    end
+
+    def expand_brace(pattern, start, commas, finish)
+      head = pattern[0, start]
+      tail = pattern[(finish + 1)..-1]
+      bounds = [start] + commas + [finish]
+      parts = (0...(bounds.length - 1)).map { |i| pattern[(bounds[i] + 1)...bounds[i + 1]] }
+      parts.inject([]) { |all, part| all.concat(brace_alternatives(head + part + tail)) }
     end
 
     def list_entries(target, entries)

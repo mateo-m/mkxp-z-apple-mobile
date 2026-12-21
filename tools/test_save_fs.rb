@@ -719,5 +719,12 @@ assert_eq(in_scripts(Dir.glob(File.join(scripts, '{b,A}.rb'))), %w[b.rb A.rb],
           'glob keeps the order of the alternatives of a brace')
 assert_eq(in_scripts(Dir.glob('*.rb', :base => scripts)), %w[A.rb b.rb Base.rb Base_Child.rb],
           'glob sorts with a base folder')
+%w[b.txt A.txt].each { |name| File.write(File.join(scripts, name), '') }
+by_alternative = %w[A.txt b.txt A.rb b.rb Base.rb Base_Child.rb]
+assert_eq(in_scripts(Dir.glob(File.join(scripts, '*.{txt,rb}'))), by_alternative,
+          'glob sorts the paths of each alternative of a brace')
+assert_eq(in_scripts(Dir[File.join(scripts, '*.{txt,rb}')]), by_alternative,
+          'Dir[] sorts the paths of each alternative of a brace')
+%w[b.txt A.txt].each { |name| File.delete(File.join(scripts, name)) }
 
-test_passed('test_save_fs', 416)
+test_passed('test_save_fs', 418)
