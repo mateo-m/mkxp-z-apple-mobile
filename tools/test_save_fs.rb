@@ -125,6 +125,7 @@ File.write(File.join(USERDATA, 'Game.rxdata.host-displaced.bak'), 'host artifact
 File.write(File.join(USERDATA, '.host-origin.json'), '{}')
 FileUtils.mkdir_p(File.join(USERDATA, 'Battle Logs'))
 File.write(File.join(USERDATA, 'Battle Logs', 'log1.txt'), 'battle log')
+FileUtils.mkdir_p(File.join(USERDATA, 'AppData', 'Roaming'))
 Dir.chdir(GAME) { load_windows_fs!(false) }
 Dir.chdir(GAME) do
   assert_true(File.exist?('Save Data/Game.rxdata'), 'qualifying access recovers the stranded save')
@@ -152,6 +153,7 @@ assert_false(leftover.include?('Battle Logs'), 'root subdirectory gone after the
 assert_true(leftover.include?('keybindings.mkxp3'), 'engine file stays at the root')
 assert_true(leftover.include?('Game.rxdata.host-displaced.bak'), 'host backup stays at the root')
 assert_true(leftover.include?('.host-origin.json'), 'host marker stays at the root')
+assert_true(leftover.include?('AppData'), 'the Windows profile folder stays at the root')
 
 # One sweep per boot. The next boot converges later stragglers.
 File.write(File.join(USERDATA, 'Save03.rvdata2'), 'later straggler')
@@ -736,4 +738,4 @@ unsorted = Dir._mkxp_orig_glob(File.join(scripts, '*'), :sort => false)
 assert_eq(Dir.glob(File.join(scripts, '*'), :sort => false), unsorted, 'glob keeps the order of sort: false')
 assert_eq(Dir[File.join(scripts, '*'), :sort => false], unsorted, 'Dir[] keeps the order of sort: false')
 
-test_passed('test_save_fs', 422)
+test_passed('test_save_fs', 423)

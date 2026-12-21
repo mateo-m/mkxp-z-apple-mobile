@@ -938,6 +938,9 @@ unless defined?(MKXPSaveFS)
       return true if ['.', '..'].include?(name)
       return true if name == '.DS_Store'
       return true if engine_internal_entry?(name)
+      # The Windows profile folder of platform_compat.rb, where games
+      # keep saves that do not belong in the portable folder.
+      return true if name == 'AppData'
 
       host_artifact?(name)
     end
