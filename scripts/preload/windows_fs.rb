@@ -246,6 +246,12 @@ unless defined?(MKXPSaveFS)
       found
     end
 
+    # Ruby 3 takes sort: false for the order of the file system.
+    def glob_unsorted?(args)
+      options = args.last
+      options.is_a?(Hash) && options.key?(:sort) && !options[:sort]
+    end
+
     # "a{b,c{d,e}}f" gives abf, acdf and acef, in that order.
     def brace_alternatives(pattern, escape = true)
       depth = 0
@@ -1587,7 +1593,11 @@ class << Dir
   # enumeration and the open that follows see the same folder.
   def glob(pattern, *args, &block)
     MKXPSaveFS.recover_saves_for_glob(pattern)
-    found = MKXPSaveFS.windows_glob(pattern, args.first) { |one| _mkxp_orig_glob(one, *args) }
+    found = if MKXPSaveFS.glob_unsorted?(args)
+              _mkxp_orig_glob(pattern, *args)
+            else
+              MKXPSaveFS.windows_glob(pattern, args.first) { |one| _mkxp_orig_glob(one, *args) }
+            end
     found = MKXPSaveFS.filter_safe_write_entries(found)
     return found unless block
 
@@ -1602,7 +1612,11 @@ class << Dir
   def [](*patterns)
     MKXPSaveFS.recover_saves_for_glob(patterns)
     options = patterns.last.is_a?(Hash) ? [patterns.pop] : []
-    found = MKXPSaveFS.windows_glob(patterns) { |one| _mkxp_orig_brackets(one, *options) }
+    found = if MKXPSaveFS.glob_unsorted?(options)
+              _mkxp_orig_brackets(*patterns, *options)
+            else
+              MKXPSaveFS.windows_glob(patterns) { |one| _mkxp_orig_brackets(one, *options) }
+            end
     MKXPSaveFS.filter_safe_write_entries(found)
   end
   ruby2_keywords :[] if respond_to?(:ruby2_keywords, true)
