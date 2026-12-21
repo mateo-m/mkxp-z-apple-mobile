@@ -727,4 +727,10 @@ assert_eq(in_scripts(Dir[File.join(scripts, '*.{txt,rb}')]), by_alternative,
           'Dir[] sorts the paths of each alternative of a brace')
 %w[b.txt A.txt].each { |name| File.delete(File.join(scripts, name)) }
 
-test_passed('test_save_fs', 418)
+# Ruby 1.8 and 1.9, and a name that is not valid UTF-8, fold by bytes.
+by_bytes = MKXPSaveFS.windows_upcase("\xC3\xA9\xFF.rb".dup.force_encoding('BINARY'))
+assert_eq(by_bytes.bytes.to_a, "\xC3\x89\xFF.RB".bytes.to_a, 'the bytes of an accented letter fold too')
+noescape = in_scripts(Dir.glob(File.join(scripts, '{x\\,b,A}.rb'), File::FNM_NOESCAPE))
+assert_eq(noescape, %w[b.rb A.rb], 'a backslash splits a brace with FNM_NOESCAPE')
+
+test_passed('test_save_fs', 420)
