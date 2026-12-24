@@ -311,6 +311,11 @@ jobs:
         if: matrix.sdk == 'macosx'
         run: tools/run-movie-tests.sh
 
+      # They link the static PhysFS of the Mac dependencies.
+      - name: File lookup tests
+        if: matrix.sdk == 'macosx'
+        run: tools/run-filesystem-tests.sh
+
   # One check for the whole run. The ruleset does not require it. It
   # writes the pass marker that a later run looks for.
   summary:
