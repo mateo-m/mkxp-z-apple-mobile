@@ -65,8 +65,7 @@ tools/run-movie-tests.sh
 The cache has the same files as PhysFS for links, archives, accented
 names, unreadable folders, and two asset folders with the same names,
 and its type checks do not grow with the number of files. It links the
-static PhysFS of the macosx dependencies. CI runs it in the
-`Engine for macosx` job.
+static PhysFS of the macosx dependencies. CI does not run it.
 
 ```sh
 tools/run-filesystem-tests.sh
