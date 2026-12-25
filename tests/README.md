@@ -84,7 +84,7 @@ game, which is the only way to reach the drawing code.
 | --- | --- |
 | `harness.rb` | Assertions and result reporting. |
 | `mkxp.json` | Config that turns the folder into a game. |
-| `mega_bitmap.rb` | Paged GPU bitmap suite. |
+| `mega_bitmap.rb` | Paged GPU bitmap suite. A GIF at the texture limit loads, and a still GIF past the limit loads as pages. |
 | `ruby_compat.rb` | Behaviour every bundled interpreter must share. |
 | `safe_write.rb` | A save that stops half way keeps the old file, and the folder lists hide the temp file, on each bundled interpreter. |
 | `save_repair.rb` | A save with a broken sound name saves no sound, `save_data` too, a save with Shift_JIS symbols goes through, only a file with a `Game_System` that the game reads to the end counts as a save load, in Essentials 19 and later `Game.load` is the save load, a script that wraps `Game.load` after the engine does not make a loop, a block given to `Game.load` reaches the game, and the host gets one report for each kind of fault, on each bundled interpreter. |
