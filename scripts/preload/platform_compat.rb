@@ -607,7 +607,7 @@ module IOS
   # like one. Nil outside the sections, for example in a postload.
   def self.running_section
     index = nil
-    caller.each do |frame|
+    (caller << top_level_frame).each do |frame|
       match = SECTION_FRAME_RE.match(frame)
       index = (match[1] || match[2] || match[3]).to_i if match
     end

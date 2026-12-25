@@ -20,7 +20,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('ruby-compat', 20)
+EngineTest.suite('ruby-compat', 22)
 
 # A path with no per-cent sign in it, and a spare argument after it.
 # Pokemon Essentials writes many calls in this shape.
@@ -139,6 +139,34 @@ EngineTest.test('a script that only names a constant finds out that it is missin
     EngineTest.assert_equal(:missing, eval(code, TOPLEVEL_BINDING, '000:Battle'), 'the check') # rubocop:disable Security/Eval
   ensure
     $RGSS_SCRIPTS = scripts
+  end
+end
+
+# The hook compares the section that declares a constant with the
+# section that runs. The methods of an early section run for the whole
+# game, so only the top level of the script tells which one that is.
+def with_sections(*codes)
+  scripts = $RGSS_SCRIPTS
+  $RGSS_SCRIPTS = codes.map { |code| [0, 'Section', '', code] }
+  yield
+ensure
+  $RGSS_SCRIPTS = scripts
+end
+
+EngineTest.test('a constant from a section that failed is a stub in the method of an earlier section') do
+  scene = "def engine_test_scene\n  scene = EngineTestFailed\n  scene\nend\n"
+  main = 'engine_test_scene'
+  with_sections(scene, "class EngineTestFailed\nend\n", main) do
+    eval(scene, TOPLEVEL_BINDING, '000:Section') # rubocop:disable Security/Eval
+    result = eval(main, TOPLEVEL_BINDING, '002:Section') # rubocop:disable Security/Eval
+    EngineTest.assert_equal(IOS::NullStub, result, 'the constant')
+  end
+end
+
+EngineTest.test('a constant from a section that did not run yet raises NameError') do
+  code = "begin\n  scene = EngineTestLater\n  scene\nrescue NameError\n  :missing\nend\n"
+  with_sections(code, "class EngineTestLater\nend\n") do
+    EngineTest.assert_equal(:missing, eval(code, TOPLEVEL_BINDING, '000:Section'), 'the constant') # rubocop:disable Security/Eval
   end
 end
 
