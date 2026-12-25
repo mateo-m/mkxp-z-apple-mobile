@@ -110,7 +110,9 @@ public:
      * rasterizer) -- using it avoids the full-texture realloc and the
      * next-frame `glReadPixels` round-trip that `replaceRaw` forces
      * via `onModified(true)`. No-op for mega surfaces (they have no
-     * GPU texture) and for bitmaps without a CPU shadow yet. */
+     * GPU texture) and for bitmaps without a CPU shadow yet.
+     * With a high-res copy of another size, it replaces the whole
+     * picture and drops the shadow. */
     void uploadCPURect(int x, int y, int w, int h);
 
     void saveToFile(const char *filename);

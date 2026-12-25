@@ -2945,8 +2945,10 @@ static Color averagePixels(const uint8_t *pixels, int width, const IntRect &bloc
 /* The pixels of the src-sized picture that pixel x, y of the dst-sized one shows */
 static IntRect blockAt(int x, int y, const Vec2i &dst, const Vec2i &src)
 {
-    return IntRect(x * src.x / dst.x, y * src.y / dst.y,
-                   std::max(1, src.x / dst.x), std::max(1, src.y / dst.y));
+    const int left = x * src.x / dst.x;
+    const int top = y * src.y / dst.y;
+    return IntRect(left, top, std::max(1, (x + 1) * src.x / dst.x - left),
+                   std::max(1, (y + 1) * src.y / dst.y - top));
 }
 
 static void resizePixels(const uint8_t *src, const Vec2i &srcSize, uint8_t *dst, const Vec2i &dstSize)
@@ -3028,17 +3030,11 @@ void Bitmap::setPixel(int x, int y, const Color &color)
     if (hasHires()) {
         Debug() << "GAME BUG: Game is calling setPixel on low-res Bitmap; you may want to patch the game to improve graphics quality.";
 
-        int xHires = x * p->selfHires->width() / width();
-        int yHires = y * p->selfHires->height() / height();
-
-        int w = p->selfHires->width() / width();
-        int h = p->selfHires->height() / height();
-
-        if (w >= 1 && h >= 1) {
-            for (int thisX = xHires; thisX < xHires+w && thisX < p->selfHires->width(); thisX++) {
-                for (int thisY = yHires; thisY < yHires+h && thisY < p->selfHires->height(); thisY++) {
-                    p->selfHires->setPixel(thisX, thisY, color);
-                }
+        const IntRect block = blockAt(x, y, Vec2i(width(), height()),
+                                      Vec2i(p->selfHires->width(), p->selfHires->height()));
+        for (int thisX = block.x; thisX < block.x + block.w; thisX++) {
+            for (int thisY = block.y; thisY < block.y + block.h; thisY++) {
+                p->selfHires->setPixel(thisX, thisY, color);
             }
         }
     }

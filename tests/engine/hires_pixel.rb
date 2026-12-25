@@ -21,7 +21,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('hires-pixel', 15)
+EngineTest.suite('hires-pixel', 17)
 
 SIZE = 32
 
@@ -201,6 +201,26 @@ EngineTest.test('a clone has what blt drew') do
       EngineTest.assert_equal([255, 0, 0, 255], raw_pixel(copy, 5, 5), 'raw pixel 5, 5')
       EngineTest.assert_pixel(copy, [5, 5], [255, 0, 0, 255], 'pixel 5, 5')
     end
+  end
+end
+
+# These two fail only when textureScalingFactor is not a whole number, such as 1.5.
+EngineTest.test('raw_data uses the last column of the high-res copy') do
+  EngineTest.bitmap(SIZE, SIZE) do |bitmap|
+    hires = bitmap.hires
+    hires.fill_rect(hires.width - 1, 0, 1, hires.height, RED)
+    pixel = raw_pixel(bitmap, SIZE - 1, SIZE - 1)
+    EngineTest.assert_equal([255, 0, 0], pixel[0, 3], 'color of the last pixel')
+    EngineTest.refute_equal(0, pixel[3], 'alpha of the last pixel')
+  end
+end
+
+EngineTest.test('set_pixel leaves no gap in the high-res copy') do
+  EngineTest.bitmap(SIZE, SIZE) do |bitmap|
+    SIZE.times { |y| SIZE.times { |x| bitmap.set_pixel(x, y, RED) } }
+    hires = bitmap.hires
+    clear = hires.raw_data.unpack('C*').each_slice(4).select { |pixel| pixel[3].zero? }
+    EngineTest.assert_equal(0, clear.size, 'clear pixels')
   end
 end
 
