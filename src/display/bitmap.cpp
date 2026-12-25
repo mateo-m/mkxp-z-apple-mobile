@@ -21,6 +21,7 @@
 
 #include "bitmap.h"
 
+#include <memory>
 #include <SDL.h>
 #include <SDL_image.h>
 #include <SDL_ttf.h>
@@ -400,7 +401,19 @@ struct BitmapPrivate
             glState.viewport.pop();
         }
     }
-    
+
+    void readPixels(void *output)
+    {
+        if (isPaged())
+        {
+            readPagesToBuffer((uint8_t *)output, self->width() * 4);
+            return;
+        }
+
+        FBO::bind(getGLTypes().fbo);
+        ::gl.ReadPixels(0, 0, self->width(), self->height(), GL_RGBA, GL_UNSIGNED_BYTE, output);
+    }
+
     TEXFBO &getGLTypes() {
         return (animation.enabled) ? animation.currentFrame() : gl;
     }
@@ -939,12 +952,17 @@ Bitmap::Bitmap(const Bitmap &other, int frame)
     other.ensureNonMega();
     if (frame > -2) other.ensureAnimated();
     
+    std::unique_ptr<Bitmap> hiresCopy;
     if (other.hasHires()) {
-        Debug() << "BUG: High-res Bitmap from animation not implemented";
+        if (frame > -2)
+            Debug() << "BUG: High-res Bitmap from animation not implemented";
+        else
+            hiresCopy.reset(new Bitmap(*other.p->selfHires));
     }
 
     p = new BitmapPrivate(this);
 
+    // TODO: Clean me up
     if (other.isPaged()) {
         try {
             p->allocPages(other.width(), other.height());
@@ -961,12 +979,8 @@ Bitmap::Bitmap(const Bitmap &other, int frame)
             GLMeta::blitRectangle(r, r);
             GLMeta::blitEnd();
         }
-        p->addTaintedArea(rect());
-        return;
     }
-    
-    // TODO: Clean me up
-    if (!other.isAnimated() || frame >= -1) {
+    else if (!other.isAnimated() || frame >= -1) {
         try {
             p->gl = shState->texPool().request(other.width(), other.height());
         } catch (const Exception &e) {
@@ -1012,6 +1026,13 @@ Bitmap::Bitmap(const Bitmap &other, int frame)
             
             p->animation.frames.push_back(newframe);
         }
+    }
+
+    if (hiresCopy) {
+        p->selfHires = hiresCopy.release();
+        p->selfHires->setLores(this);
+        if (!p->selfHires->isPaged())
+            p->gl.selfHires = &p->selfHires->getGLTypes();
     }
     
     p->addTaintedArea(rect());
@@ -2896,6 +2917,51 @@ static uint32_t &getPixelAt(SDL_Surface *surf, SDL_PixelFormat *form, int x, int
     return *((uint32_t*) bytes);
 }
 
+/* RGB channels skip fully clear pixels. A block of only clear pixels keeps
+ * their color. */
+static Color averagePixels(const uint8_t *pixels, int width, const IntRect &block)
+{
+    double sum[4] = {};
+    double clearSum[3] = {};
+    int visible = 0;
+
+    for (int y = block.y; y < block.y + block.h; ++y) {
+        for (int x = block.x; x < block.x + block.w; ++x) {
+            const uint8_t *pixel = pixels + ((size_t)y * width + x) * 4;
+            double *rgbSum = pixel[3] ? sum : clearSum;
+            for (int i = 0; i < 3; ++i)
+                rgbSum[i] += pixel[i];
+            sum[3] += pixel[3];
+            visible += pixel[3] ? 1 : 0;
+        }
+    }
+
+    const int total = block.w * block.h;
+    const double *rgb = visible ? sum : clearSum;
+    const int rgbCount = visible ? visible : total;
+    return Color(rgb[0] / rgbCount, rgb[1] / rgbCount, rgb[2] / rgbCount, sum[3] / total);
+}
+
+/* The pixels of the src-sized picture that pixel x, y of the dst-sized one shows */
+static IntRect blockAt(int x, int y, const Vec2i &dst, const Vec2i &src)
+{
+    return IntRect(x * src.x / dst.x, y * src.y / dst.y,
+                   std::max(1, src.x / dst.x), std::max(1, src.y / dst.y));
+}
+
+static void resizePixels(const uint8_t *src, const Vec2i &srcSize, uint8_t *dst, const Vec2i &dstSize)
+{
+    for (int y = 0; y < dstSize.y; ++y) {
+        for (int x = 0; x < dstSize.x; ++x) {
+            const Color color = averagePixels(src, srcSize.x, blockAt(x, y, dstSize, srcSize));
+            *dst++ = (uint8_t)lround(color.red);
+            *dst++ = (uint8_t)lround(color.green);
+            *dst++ = (uint8_t)lround(color.blue);
+            *dst++ = (uint8_t)lround(color.alpha);
+        }
+    }
+}
+
 Color Bitmap::getPixel(int x, int y) const
 {
     guardDisposed();
@@ -2924,77 +2990,13 @@ Color Bitmap::getPixel(int x, int y) const
     if (hasHires()) {
         Debug() << "GAME BUG: Game is calling getPixel on low-res Bitmap; you may want to patch the game to improve graphics quality.";
 
-        int xHires = x * p->selfHires->width() / width();
-        int yHires = y * p->selfHires->height() / height();
-
-        // We take the average color from the high-res Bitmap.
-        // RGB channels skip fully transparent pixels when averaging.
-        int w = p->selfHires->width() / width();
-        int h = p->selfHires->height() / height();
-
-        if (w >= 1 && h >= 1) {
-            double rSum = 0.;
-            double gSum = 0.;
-            double bSum = 0.;
-            double aSum = 0.;
-            double rClearSum = 0.;
-            double gClearSum = 0.;
-            double bClearSum = 0.;
-
-            long long rgbCount = 0;
-            long long aCount = 0;
-
-            for (int thisX = xHires; thisX < xHires+w && thisX < p->selfHires->width(); thisX++) {
-                for (int thisY = yHires; thisY < yHires+h && thisY < p->selfHires->height(); thisY++) {
-                    Color thisColor = p->selfHires->getPixel(thisX, thisY);
-                    if (thisColor.getAlpha() >= 1.0) {
-                        rSum += thisColor.getRed();
-                        gSum += thisColor.getGreen();
-                        bSum += thisColor.getBlue();
-                        rgbCount++;
-                    } else {
-                        rClearSum += thisColor.getRed();
-                        gClearSum += thisColor.getGreen();
-                        bClearSum += thisColor.getBlue();
-                    }
-                    aSum += thisColor.getAlpha();
-                    aCount++;
-                }
-            }
-
-            if (rgbCount == 0) {
-                rSum = rClearSum;
-                gSum = gClearSum;
-                bSum = bClearSum;
-                rgbCount = aCount;
-            }
-
-            double rAvg = rSum / (double)rgbCount;
-            double gAvg = gSum / (double)rgbCount;
-            double bAvg = bSum / (double)rgbCount;
-            double aAvg = aSum / (double)aCount;
-
-            return Color(rAvg, gAvg, bAvg, aAvg);
-        }
+        const Vec2i hiresSize(p->selfHires->width(), p->selfHires->height());
+        const SDL_Surface *surf = p->selfHires->loadSurface();
+        return averagePixels((const uint8_t *)surf->pixels, hiresSize.x,
+                             blockAt(x, y, Vec2i(width(), height()), hiresSize));
     }
 
-    if (!p->surface)
-    {
-        p->allocSurface();
-        if (p->isPaged())
-        {
-            p->readPagesToBuffer((uint8_t *)p->surface->pixels, p->surface->pitch);
-        }
-        else
-        {
-            FBO::bind(p->gl.fbo);
-            glState.viewport.pushSet(IntRect(0, 0, width(), height()));
-            gl.ReadPixels(0, 0, width(), height(), GL_RGBA, GL_UNSIGNED_BYTE, p->surface->pixels);
-            glState.viewport.pop();
-        }
-    }
-    
-    uint32_t pixel = getPixelAt(p->surface, p->format, x, y);
+    uint32_t pixel = getPixelAt(loadSurface(), p->format, x, y);
     
     return Color((pixel >> p->format->Rshift) & 0xFF,
                  (pixel >> p->format->Gshift) & 0xFF,
@@ -3079,27 +3081,30 @@ void Bitmap::setPixel(int x, int y, const Color &color)
     p->onModified(false);
 }
 
-bool Bitmap::getRaw(void *output, int output_size)
+bool Bitmap::getRaw(void *output, int output_size) const
 {
     if (output_size != width()*height()*4) return false;
     
     guardDisposed();
     p->drawOwnHeldText();
     
-    if (hasHires()) {
+    if (!p->animation.enabled && hasHires()) {
+        const Vec2i hiresSize(p->selfHires->width(), p->selfHires->height());
+        if (hiresSize == Vec2i(width(), height()))
+            return p->selfHires->getRaw(output, output_size);
+
         Debug() << "GAME BUG: Game is calling getRaw on low-res Bitmap; you may want to patch the game to improve graphics quality.";
+        const SDL_Surface *surf = p->selfHires->loadSurface();
+        resizePixels((const uint8_t *)surf->pixels, hiresSize, (uint8_t *)output, Vec2i(width(), height()));
+        return true;
     }
 
     if (!p->animation.enabled && (p->surface || p->megaSurface)) {
         void *src = (p->megaSurface) ? p->megaSurface->pixels : p->surface->pixels;
         memcpy(output, src, output_size);
     }
-    else if (p->isPaged()) {
-        p->readPagesToBuffer((uint8_t *)output, width() * 4);
-    }
     else {
-        FBO::bind(getGLTypes().fbo);
-        gl.ReadPixels(0,0,width(),height(),GL_RGBA,GL_UNSIGNED_BYTE,output);
+        p->readPixels(output);
     }
     return true;
 }
@@ -3111,16 +3116,25 @@ void Bitmap::replaceRaw(void *pixel_data, int size)
     
     GUARD_MEGA;
     
-    if (hasHires()) {
-        Debug() << "GAME BUG: Game is calling replaceRaw on low-res Bitmap; you may want to patch the game to improve graphics quality.";
-    }
-
     int w = width();
     int h = height();
     int requiredsize = w*h*4;
     
     if (size != w*h*4)
         throw Exception(Exception::MKXPError, "Replacement bitmap data is not large enough (given %i bytes, need %i)", size, requiredsize);
+
+    if (hasHires()) {
+        const Vec2i hiresSize(p->selfHires->width(), p->selfHires->height());
+        if (hiresSize == Vec2i(w, h)) {
+            p->selfHires->replaceRaw(pixel_data, size);
+        }
+        else {
+            Debug() << "GAME BUG: Game is calling replaceRaw on low-res Bitmap; you may want to patch the game to improve graphics quality.";
+            std::vector<uint8_t> scaled((size_t)hiresSize.x * hiresSize.y * 4);
+            resizePixels((const uint8_t *)pixel_data, Vec2i(w, h), scaled.data(), hiresSize);
+            p->selfHires->replaceRaw(scaled.data(), (int)scaled.size());
+        }
+    }
 
     if (p->isPaged())
     {
@@ -3182,8 +3196,20 @@ void Bitmap::uploadCPURect(int x, int y, int w, int h)
      * wrong frame. */
     GUARD_ANIMATED;
 
+    if (hasHires()) {
+        if (p->selfHires->width() == width() && p->selfHires->height() == height()) {
+            p->selfHires->uploadCPURect(x, y, w, h);
+            taintArea(IntRect(x, y, w, h));
+            p->onModified(false);
+        }
+        else if (p->surface) {
+            replaceRaw(p->surface->pixels, width() * height() * 4);
+        }
+        return;
+    }
+
     /* The source of truth is the CPU shadow surface. If no caller
-     * has triggered its allocation yet (via getPixel / surface() /
+     * has triggered its allocation yet (via getPixel / loadSurface() /
      * similar), there's nothing to upload. This should not happen
      * in practice for the paint-then-commit use-case, because the
      * caller must have already obtained the surface pointer to
@@ -3203,10 +3229,6 @@ void Bitmap::uploadCPURect(int x, int y, int w, int h)
         return;
     if (x + w > bw) w = bw - x;
     if (y + h > bh) h = bh - y;
-
-    if (hasHires()) {
-        Debug() << "GAME BUG: Game is calling uploadCPURect on low-res Bitmap; you may want to patch the game to improve graphics quality.";
-    }
 
     if (p->isPaged())
     {
@@ -3250,23 +3272,12 @@ void Bitmap::saveToFile(const char *filename)
     guardDisposed();
     p->drawOwnHeldText();
     
-    if (hasHires()) {
-        Debug() << "GAME BUG: Game is calling saveToFile on low-res Bitmap; you may want to patch the game to improve graphics quality.";
-    }
-
-    SDL_Surface *surf;
+    SDL_Surface *surf = SDL_CreateRGBSurface(0, width(), height(),p->format->BitsPerPixel, p->format->Rmask,p->format->Gmask,p->format->Bmask,p->format->Amask);
     
-    if (p->surface || p->megaSurface) {
-        surf = (p->surface) ? p->surface : p->megaSurface;
-    }
-    else {
-        surf = SDL_CreateRGBSurface(0, width(), height(),p->format->BitsPerPixel, p->format->Rmask,p->format->Gmask,p->format->Bmask,p->format->Amask);
-        
-        if (!surf)
-            throw Exception(Exception::SDLError, "Failed to prepare bitmap for saving: %s", SDL_GetError());
-        
-        getRaw(surf->pixels, surf->w * surf->h * 4);
-    }
+    if (!surf)
+        throw Exception(Exception::SDLError, "Failed to prepare bitmap for saving: %s", SDL_GetError());
+    
+    getRaw(surf->pixels, surf->w * surf->h * 4);
     
     // Try and determine the intended image format from the filename extension
     const char *period = strrchr(filename, '.');
@@ -3300,8 +3311,7 @@ void Bitmap::saveToFile(const char *filename)
             break;
     }
     
-    if (!p->surface && !p->megaSurface)
-        SDL_FreeSurface(surf);
+    SDL_FreeSurface(surf);
     
     if (rc) throw Exception(Exception::SDLError, "%s", SDL_GetError());
 }
@@ -4188,10 +4198,36 @@ void Bitmap::drawPagedQuad(ShaderBase &shader, const Vec2i &translation,
     q.setColor(Vec4(1, 1, 1, 1));
 }
 
+/* With a high-res copy, the low-res surface is not what getPixel reads */
 SDL_Surface *Bitmap::surface() const
 {
-    if (hasHires()) {
-        Debug() << "BUG: High-res Bitmap surface not implemented";
+    return hasHires() ? nullptr : p->surface;
+}
+
+SDL_Surface *Bitmap::loadSurface() const
+{
+    guardDisposed();
+    p->drawOwnHeldText();
+
+    GUARD_ANIMATED;
+
+    if (p->megaSurface)
+        return p->megaSurface;
+
+    if (hasHires())
+    {
+        if (p->selfHires->width() == width() && p->selfHires->height() == height())
+            return p->selfHires->loadSurface();
+
+        /* blt draws on the high-res copy only, so pixels read before can be old */
+        if (!p->surface)
+            p->allocSurface();
+        getRaw(p->surface->pixels, width() * height() * 4);
+    }
+    else if (!p->surface)
+    {
+        p->allocSurface();
+        p->readPixels(p->surface->pixels);
     }
 
     return p->surface;
