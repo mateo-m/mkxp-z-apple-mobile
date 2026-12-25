@@ -85,14 +85,13 @@ def check_repeats(press, steps)
   steps.each do |step|
     longest = step.after - last.before
     shortest = step.before - last.after - (step.dialogs - last.dialogs)
-    times = { :longest => longest, :shortest => shortest, :delay => delay }
     if step.repeated
-      message = format('a repeat came after %<longest>.3f s, not after %<delay>.1f s', times)
+      message = "a repeat came after #{format('%.3f', longest)} s, not after #{delay} s"
       EngineTest.assert(longest > delay - CLOCK_SLACK, message)
       last = step
       delay = NEXT_DELAY
     else
-      message = format('no repeat after %<shortest>.3f s, and one is due after %<delay>.1f s', times)
+      message = "no repeat after #{format('%.3f', shortest)} s, and one is due after #{delay} s"
       EngineTest.assert(shortest < delay + CLOCK_SLACK, message)
     end
   end

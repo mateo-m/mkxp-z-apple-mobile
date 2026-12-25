@@ -54,8 +54,8 @@ Graphics.transition(0)
 
 EngineTest.test('Graphics.update on a frozen screen takes one frame') do
   expected = [FRAME_SECONDS, fast_frame(normal)].max
-  message = format('%<frozen>.1f ms frozen, and a frame takes %<expected>.1f ms',
-                   :frozen => fast_frame(frozen) * 1000, :expected => expected * 1000)
+  message = "#{format('%.1f', fast_frame(frozen) * 1000)} ms frozen, " \
+            "and a frame takes #{format('%.1f', expected * 1000)} ms"
   EngineTest.assert(fast_frame(frozen) < expected * 1.5, message)
 end
 
@@ -68,8 +68,8 @@ end
 EngineTest.test('a frozen screen does not run faster to catch up on a slow step') do
   seconds = late.inject(:+)
   expected = FRAMES * FRAME_SECONDS
-  message = format('%<frames>d frames took %<seconds>.2f s after the slow step, not %<expected>.2f s',
-                   :frames => FRAMES, :seconds => seconds, :expected => expected)
+  message = "#{FRAMES} frames took #{format('%.2f', seconds)} s after the slow step, " \
+            "not #{format('%.2f', expected)} s"
   EngineTest.assert(seconds > expected * 0.75, message)
 end
 

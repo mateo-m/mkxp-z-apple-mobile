@@ -47,16 +47,17 @@ shortest = last_updates.first.first - first_updates.last.last
 longest = last_updates.last.last - first_updates.first.first
 
 EngineTest.test('System.uptime runs at the fast-forward speed') do
-  message = format('clock rate %<rate>.2f, expected %<expected>d',
-                   :rate => clock_rate, :expected => MULTIPLIER)
+  message = "clock rate #{format('%.2f', clock_rate)}, expected #{MULTIPLIER}"
   EngineTest.assert((clock_rate - MULTIPLIER).abs < MULTIPLIER * 0.1, message)
 end
 
 EngineTest.test('Graphics.average_frame_rate counts drawn frames in real time') do
   average = Graphics.average_frame_rate
-  message = format('average %<average>.1f, drawn %<slowest>.1f to %<fastest>.1f',
-                   :average => average, :slowest => WINDOW / longest, :fastest => WINDOW / shortest)
-  EngineTest.assert(average.between?(WINDOW / longest * 0.95, WINDOW / shortest * 1.05), message)
+  slowest = WINDOW / longest
+  fastest = WINDOW / shortest
+  message = "average #{format('%.1f', average)}, " \
+            "drawn #{format('%.1f', slowest)} to #{format('%.1f', fastest)}"
+  EngineTest.assert(average.between?(slowest * 0.95, fastest * 1.05), message)
 end
 
 EngineTest.finish
