@@ -486,6 +486,24 @@ TEST(missing_file_does_not_list_the_folders_above_on_a_coarse_volume)
     CHECK_EQ(names[0], names[1]);
 }
 
+/* A disk that ignores case has the folder under each spelling. */
+TEST(missing_file_with_other_spellings_of_a_folder)
+{
+    Volume quiet(60);
+    Folders folders;
+    folders.file("first/Graphics/Hero.png");
+    if (!stdfs::exists(folders.root / "first/graphics"))
+        return;
+    FileSystem fs("test", true);
+    folders.mount(fs);
+    fs.createPathCache();
+    countsForMiss(fs, "Graphics/None");
+    CHECK_EQ(0, countsForMiss(fs, "graphics/None").names);
+    CHECK_EQ(0, countsForMiss(fs, "GRAPHICS/None").names);
+    folders.file("first/Graphics/New.png");
+    CHECK_EQ(std::string("x"), load(fs, "gRaphics/New"));
+}
+
 TEST(missing_file_when_links_are_not_allowed)
 {
     Volume quiet(60);

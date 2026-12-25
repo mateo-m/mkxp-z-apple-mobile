@@ -760,6 +760,27 @@ static bool hasStamps(const std::vector<std::string> &paths) {
   return true;
 }
 
+/* A disk that ignores case finds a folder under each spelling. Returns
+ * true when `paths` already have all the folders on disk of `path`. */
+static bool hasSameFolders(const std::vector<std::string> &paths,
+                           const std::string &path) {
+  std::vector<std::pair<std::string, struct stat>> folders, known;
+  if (!findDiskFolders(path.c_str(), folders) || folders.empty())
+    return false;
+  for (const std::string &other : paths)
+    findDiskFolders(other.c_str(), known);
+
+  for (const auto &folder : folders) {
+    bool found = false;
+    for (const auto &other : known)
+      found = found || (folder.second.st_dev == other.second.st_dev &&
+                        folder.second.st_ino == other.second.st_ino);
+    if (!found)
+      return false;
+  }
+  return true;
+}
+
 /* Lists `dir` again, and first the folders above it, which can have a new
  * folder with that name. `dir` is a path-cache key, and `odir` has the
  * letter case of the caller. A folder that did not change since its last
@@ -770,7 +791,7 @@ static std::vector<std::string> refreshFolder(FileSystemPrivate *p,
                                               const std::string &odir) {
   /* PhysFS does not list the folders in an unreadable one, and a file in
    * one mount can hide a folder with its name in another. */
-  if (PHYSFS_exists(odir.c_str()))
+  if (PHYSFS_exists(odir.c_str()) && !hasSameFolders(p->folderPaths[dir], odir))
     p->addFolderPath(dir, odir);
 
   if (!dir.empty()) {
