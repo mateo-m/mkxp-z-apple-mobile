@@ -3,8 +3,12 @@
 
 /*
 ** The path cache takes the type of a file from its folder listing. Each
-** case compares the cache with the types that PHYSFS_stat gives, name by
-** name, for folders where the two could differ.
+** path_cache case compares the cache with the types that PHYSFS_stat
+** gives, name by name, for folders where the two could differ.
+**
+** A lookup that fails lists the folder again only when the folder
+** changed. Each missing_file case makes a file after such a lookup, and
+** the next lookup must find it.
 */
 
 #include "harness.h"
@@ -12,17 +16,20 @@
 #include "display/font.h"
 #include "filesystem/filesystem.h"
 #include "sharedstate.h"
+#include "util/exception.h"
 
 #include <physfs.h>
 
 #include <dirent.h>
 #include <dlfcn.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -32,7 +39,29 @@ namespace stdfs = std::filesystem;
 namespace {
 
 int typeChecks = 0;
+int listedNames = 0;
 bool listingHasTypes = true;
+
+/* Seconds that the clock of the engine is ahead, so that a new folder
+ * counts as one that has been quiet for that long. */
+int clockAhead = 0;
+
+/* Changes the time stamp of each folder, to stand for another volume. */
+std::function<void(struct timespec &)> volumeStamp;
+
+struct Volume
+{
+    Volume(int ahead, std::function<void(struct timespec &)> stamp = nullptr)
+    {
+        clockAhead = ahead;
+        volumeStamp = stamp;
+    }
+    ~Volume()
+    {
+        clockAhead = 0;
+        volumeStamp = nullptr;
+    }
+};
 
 /* Three asset folders, "first", "second" and "third", like a patch
  * folder, the game folder and an RTP. */
@@ -134,6 +163,45 @@ int typeChecksFor(int fileCount)
     return checks;
 }
 
+struct Reader : FileSystem::OpenHandler
+{
+    std::string text;
+    bool tryRead(SDL_RWops &ops, const char *) override
+    {
+        char buffer[64];
+        text.assign(buffer, SDL_RWread(&ops, buffer, 1, sizeof(buffer)));
+        SDL_RWclose(&ops);
+        return text != "unreadable";
+    }
+};
+
+/* What the engine reads for a name without an extension, as for a
+ * sprite. Empty when it finds no file. */
+std::string load(FileSystem &fs, const std::string &path)
+{
+    Reader reader;
+    try {
+        fs.openRead(reader, path.c_str());
+    } catch (const Exception &e) {
+        CHECK_EQ((int) Exception::NoFileError, (int) e.type);
+        return "";
+    }
+    return reader.text;
+}
+
+struct Counts
+{
+    int types, names;
+    bool operator==(const Counts &other) const { return types == other.types && names == other.names; }
+};
+
+Counts countsForMiss(FileSystem &fs, const std::string &path)
+{
+    typeChecks = listedNames = 0;
+    CHECK_EQ(std::string(), load(fs, path));
+    return {typeChecks, listedNames};
+}
+
 } // namespace
 
 /* --- The system calls under test. PhysFS uses them too. --- */
@@ -142,13 +210,28 @@ extern "C" int lstat(const char *path, struct stat *info)
 {
     static auto real = (int (*)(const char *, struct stat *)) dlsym(RTLD_NEXT, "lstat");
     ++typeChecks;
-    return real(path, info);
+    int result = real(path, info);
+    if (result == 0 && S_ISDIR(info->st_mode) && volumeStamp) {
+        volumeStamp(info->st_ctimespec);
+        volumeStamp(info->st_mtimespec);
+    }
+    return result;
+}
+
+extern "C" time_t time(time_t *out)
+{
+    static auto real = (time_t(*)(time_t *)) dlsym(RTLD_NEXT, "time");
+    time_t now = real(nullptr) + clockAhead;
+    if (out)
+        *out = now;
+    return now;
 }
 
 extern "C" struct dirent *readdir(DIR *dir)
 {
     static auto real = (struct dirent * (*) (DIR *) ) dlsym(RTLD_NEXT, "readdir");
     struct dirent *entry = real(dir);
+    listedNames += entry != nullptr;
     if (entry && !listingHasTypes)
         entry->d_type = DT_UNKNOWN;
     return entry;
@@ -295,4 +378,225 @@ TEST(path_cache_folder_with_a_mount_of_its_own)
     folders.mount(fs);
     checkCache(fs);
     CHECK_EQ(std::string("Fonts/Shared.ttf"), std::string(fs.desensitize("fonts/shared.ttf")));
+}
+
+TEST(missing_file_costs_the_same_in_a_large_folder)
+{
+    Volume quiet(60);
+    Counts first[2], again[2];
+    for (int large : {0, 1}) {
+        Folders folders;
+        for (int i = 0; i < (large ? 300 : 5); ++i)
+            folders.file("first/Graphics/Pic" + std::to_string(i) + ".png");
+        FileSystem fs("test", true);
+        folders.mount(fs);
+        fs.createPathCache();
+        first[large] = countsForMiss(fs, "Graphics/None");
+        again[large] = countsForMiss(fs, "Graphics/Other");
+        CHECK_EQ(std::string("x"), load(fs, "graphics/PIC4"));
+    }
+    CHECK_EQ(first[0].types, first[1].types);
+    CHECK(first[1].names > 300);
+    CHECK_EQ(0, again[0].names);
+    CHECK(again[0] == again[1]);
+}
+
+TEST(missing_file_made_after_the_lookup)
+{
+    for (int ahead : {0, 60}) {
+        Volume quiet(ahead);
+        Folders folders;
+        folders.file("first/Data/Old.txt");
+        folders.file("second/Graphics/Characters/Hero.png");
+        folders.file("second/Graphics/Characters/Sub/Inner.png");
+        folders.file("third/Graphics/Characters/Other.png");
+        FileSystem fs("test", true);
+        fs.addPath(TEST_ARCHIVE);
+        folders.mount(fs);
+        fs.createPathCache();
+
+        const std::string dir = "Graphics/Characters/";
+        auto made = [&](const std::string &file, const std::string &ask) {
+            CHECK_EQ(std::string(), load(fs, ask));
+            CHECK_EQ(std::string(), load(fs, ask));
+            folders.file(file);
+            CHECK_EQ(std::string("x"), load(fs, ask));
+        };
+        for (int i = 0; i < 50; ++i)
+            made("second/" + dir + "New" + std::to_string(i) + ".png", dir + "New" + std::to_string(i));
+        made("second/" + dir + "Case.PNG", dir + "cASE");
+        made("second/" + dir + "Cafe\u0301.png", dir + "Caf\u00e9");
+        made("third/" + dir + "Third.png", dir + "Third");
+        made("first/" + dir + "First.png", dir + "First");
+        made("second/" + dir + "Sub/New.png", dir + "Sub/New");
+        made("second/Graphics/Made/New.png", "Graphics/Made/New");
+        made("second/Root.png", "Root");
+        made("second/Data/New.txt", "Data/New");
+
+        stdfs::remove_all(folders.root / "second/Graphics/Made");
+        fs.reloadPathCache();
+        made("second/Graphics/Made/New.png", "Graphics/Made/New");
+        CHECK_EQ(std::string("x"), load(fs, dir + "Hero"));
+    }
+}
+
+TEST(missing_file_on_a_volume_with_coarse_time_stamps)
+{
+    const std::function<void(struct timespec &)> volumes[] = {
+        /* The root of an exFAT volume. */
+        [](struct timespec &t) { t = {0, 0}; },
+        /* Other folders on exFAT, then HFS+, then FAT32. */
+        [](struct timespec &t) { t.tv_nsec -= t.tv_nsec % 10000000; },
+        [](struct timespec &t) { t.tv_nsec = 0; },
+        [](struct timespec &t) { t = {t.tv_sec - t.tv_sec % 2, 0}; },
+    };
+    for (const auto &stamp : volumes) {
+        Volume volume(60, stamp);
+        Folders folders;
+        folders.file("first/Data/Old.txt");
+        FileSystem fs("test", true);
+        folders.mount(fs);
+        fs.createPathCache();
+        for (int i = 0; i < 20; ++i) {
+            std::string name = "Data/New" + std::to_string(i);
+            CHECK_EQ(std::string(), load(fs, name));
+            folders.file("first/" + name + ".txt");
+            CHECK_EQ(std::string("x"), load(fs, name));
+        }
+    }
+}
+
+/* A link that moves to a folder with the same time stamp. */
+TEST(missing_file_in_a_folder_made_in_the_same_clock_step)
+{
+    Volume volume(60, [](struct timespec &t) { t = {1000, 123456789}; });
+    Folders folders;
+    folders.file("old/Characters/Hero.png");
+    folders.file("new/Characters/Hero.png");
+    folders.file("new/Characters/Later.png");
+    folders.link("first/Graphics", "../old");
+    FileSystem fs("test", true);
+    folders.mount(fs);
+    fs.createPathCache();
+    CHECK_EQ(std::string(), load(fs, "Graphics/Characters/Later"));
+    stdfs::remove(folders.root / "first/Graphics");
+    folders.link("first/Graphics", "../new");
+    CHECK_EQ(std::string("x"), load(fs, "Graphics/Characters/Later"));
+}
+
+/* The stamp has steps of 1 ns, and the clock that sets it has longer
+ * steps. */
+TEST(missing_file_made_in_the_clock_step_of_the_listing)
+{
+    Volume volume(0, [](struct timespec &t) { t.tv_nsec = 123456789; });
+    Folders folders;
+    folders.file("first/Data/Old.txt");
+    FileSystem fs("test", true);
+    folders.mount(fs);
+    fs.createPathCache();
+    for (int i = 0; i < 20; ++i) {
+        std::string name = "Data/New" + std::to_string(i);
+        CHECK_EQ(std::string(), load(fs, name));
+        folders.file("first/" + name + ".txt");
+        CHECK_EQ(std::string("x"), load(fs, name));
+    }
+}
+
+TEST(missing_file_in_a_linked_folder)
+{
+    Volume quiet(60);
+    Folders folders;
+    folders.file("target/Characters/Hero.png");
+    folders.link("first/Graphics", "../target");
+    folders.link("first/Data", "../target/Characters");
+    folders.file("second/Data/Old.txt");
+    FileSystem fs("test", true);
+    folders.mount(fs);
+    fs.createPathCache();
+
+    /* Data is a folder of the second mount too, so its names count. */
+    CHECK_EQ(std::string(), load(fs, "Data/Name"));
+    folders.file("second/Data/Name.png");
+    CHECK_EQ(std::string("x"), load(fs, "Data/Name"));
+    folders.file("target/Characters/Later.png/Inner.txt");
+    folders.file("second/Data/Later.png");
+    CHECK_EQ(std::string(), load(fs, "Data/Later"));
+    stdfs::remove_all(folders.root / "target/Characters/Later.png");
+    CHECK_EQ(std::string("x"), load(fs, "Data/Later"));
+
+    CHECK_EQ(std::string(), load(fs, "Graphics/Characters/New"));
+    folders.file("target/Characters/New.png");
+    CHECK_EQ(std::string("x"), load(fs, "Graphics/Characters/New"));
+
+    CHECK_EQ(std::string(), load(fs, "Graphics/Characters/Moved"));
+    folders.file("other/Characters/Moved.png");
+    stdfs::remove(folders.root / "first/Graphics");
+    folders.link("first/Graphics", "../other");
+    CHECK_EQ(std::string("x"), load(fs, "Graphics/Characters/Moved"));
+}
+
+TEST(missing_file_in_a_folder_mounted_later)
+{
+    Volume quiet(60);
+    Folders folders;
+    folders.file("first/Data/Old.txt");
+    folders.file("later/Data/New.txt");
+    folders.file("fonts/Old.ttf");
+    FileSystem fs("test", true);
+    folders.mount(fs);
+    fs.addPath((folders.root / "fonts").c_str(), "Fonts");
+    fs.createPathCache();
+
+    CHECK_EQ(std::string(), load(fs, "Data/New"));
+    fs.addPath((folders.root / "later").c_str());
+    CHECK_EQ(std::string("x"), load(fs, "Data/New"));
+
+    CHECK_EQ(std::string(), load(fs, "Fonts/New"));
+    folders.file("fonts/New.ttf");
+    CHECK_EQ(std::string("x"), load(fs, "Fonts/New"));
+
+    CHECK_EQ(std::string(), load(fs, "Data/Archcase"));
+    fs.addPath(TEST_ARCHIVE);
+    CHECK(load(fs, "Data/Archcase") != "");
+
+    CHECK_EQ(std::string(), load(fs, "Data/None"));
+    fs.removePath(TEST_ARCHIVE);
+    CHECK_EQ(std::string(), load(fs, "Data/None"));
+    CHECK_EQ(std::string(), load(fs, "Data/Archcase"));
+}
+
+/* The names in an archive have one letter case, so "data" lists nothing. */
+TEST(missing_file_in_an_archive_folder_with_another_letter_case)
+{
+    FileSystem fs("test", true);
+    fs.addPath(TEST_ARCHIVE);
+    fs.createPathCache();
+    CHECK_EQ(std::string(), load(fs, "data/None"));
+    CHECK(load(fs, "Data/Archcase") != "");
+}
+
+/* PhysFS stops at the unreadable folder and does not list the third mount. */
+TEST(missing_file_with_an_unreadable_folder_between_two_mounts)
+{
+    Volume quiet(60);
+    Folders folders;
+    folders.file("first/Data/Old.txt");
+    folders.file("second/Data/Second.txt");
+    folders.file("third/Data/Third.txt");
+    stdfs::path locked = folders.root / "second/Data";
+    chmod(locked.c_str(), 0111);
+    {
+        FileSystem fs("test", true);
+        folders.mount(fs);
+        fs.createPathCache();
+        CHECK_EQ(std::string(), load(fs, "Data/Third"));
+        CHECK(countsForMiss(fs, "Data/Third").names > 0);
+        folders.file("first/Data/New.txt");
+        CHECK_EQ(std::string(), load(fs, "Data/Third"));
+        chmod(locked.c_str(), 0755);
+        CHECK_EQ(std::string("x"), load(fs, "Data/Third"));
+        CHECK_EQ(std::string("x"), load(fs, "Data/Second"));
+        CHECK_EQ(std::string("x"), load(fs, "Data/New"));
+    }
+    chmod(locked.c_str(), 0755);
 }

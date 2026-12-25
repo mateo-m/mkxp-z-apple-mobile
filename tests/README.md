@@ -64,8 +64,11 @@ tools/run-movie-tests.sh
 `filesystem/` covers the path cache in `src/filesystem/filesystem.cpp`.
 The cache has the same files as PhysFS for links, archives, accented
 names, unreadable folders, and two asset folders with the same names,
-and its type checks do not grow with the number of files. It links the
-static PhysFS of the macosx dependencies. CI does not run it.
+and its type checks do not grow with the number of files. A file that
+a game writes after a failed lookup is found by the next one, also on a
+volume with coarse time stamps, and a second failed lookup does not list
+the folder again. It links the static PhysFS of the macosx dependencies.
+CI does not run it.
 
 ```sh
 tools/run-filesystem-tests.sh
