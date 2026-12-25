@@ -5,8 +5,9 @@
 # must give the values that RPG Maker gives: a fully clear pixel keeps
 # its color, and a pixel outside the bitmap is 0, 0, 0, 0. The screen
 # has more pixels than the game asks for, so a clip box covers more
-# pixels on the screen than on a bitmap. Run it with high-res on, at
-# both texture scales:
+# pixels on the screen than on a bitmap. raw_data, to_file and the
+# Mode 7 code work on the pixels that the player sees. Run it with
+# high-res on, at both texture scales:
 #
 #   tools/run-engine-tests.sh --suite hires_pixel.rb \
 #       --config '{"enableHires":true,"framebufferScalingFactor":2}'
@@ -20,7 +21,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('hires-pixel', 7)
+EngineTest.suite('hires-pixel', 15)
 
 SIZE = 32
 
@@ -97,6 +98,106 @@ EngineTest.test('a fill of the screen size on a larger bitmap stays in its box')
       bitmap.fill_rect(0, 0, WIDTH, HEIGHT, RED)
       EngineTest.assert_pixel(bitmap, [WIDTH - 1, HEIGHT - 1], [255, 0, 0, 255], 'last pixel in the box')
       EngineTest.assert_pixel(bitmap, [WIDTH, HEIGHT], [0, 0, 0, 0], 'first pixel past the box')
+    end
+  end
+end
+
+def raw_pixel(bitmap, x, y)
+  bitmap.raw_data[((y * bitmap.width) + x) * 4, 4].unpack('C4')
+end
+
+# A bitmap that got its picture from a blt. The engine draws a blt on
+# the high-res copy only.
+def drawn_bitmap
+  EngineTest.bitmap(SIZE, SIZE, RED) do |source|
+    EngineTest.bitmap(SIZE, SIZE) do |bitmap|
+      bitmap.blt(0, 0, source, source.rect)
+      yield bitmap
+    end
+  end
+end
+
+def red_screen(&block)
+  draw_in_viewport(WIDTH, HEIGHT) do
+    EngineTest.owning(Graphics.snap_to_bitmap, &block)
+  end
+end
+
+def saved_copy(bitmap)
+  path = 'hires_pixel_out.png'
+  bitmap.to_file(path)
+  EngineTest.owning(Bitmap.new(path)) { |copy| yield copy }
+ensure
+  File.delete(path) if File.exist?(path)
+end
+
+EngineTest.test('raw_data reads what blt drew') do
+  drawn_bitmap do |bitmap|
+    EngineTest.assert_equal([255, 0, 0, 255], raw_pixel(bitmap, 5, 5), 'pixel 5, 5')
+  end
+end
+
+EngineTest.test('raw_data reads what hue_change drew') do
+  EngineTest.bitmap(SIZE, SIZE, RED) do |bitmap|
+    bitmap.hue_change(120)
+    EngineTest.assert_equal([0, 255, 0, 255], raw_pixel(bitmap, 5, 5), 'pixel 5, 5')
+  end
+end
+
+EngineTest.test('raw_data reads a picture of the screen') do
+  red_screen do |snap|
+    EngineTest.assert_equal(WIDTH * HEIGHT * 4, snap.raw_data.size, 'bytes')
+    [[0, 0], [WIDTH - 1, HEIGHT - 1]].each do |x, y|
+      EngineTest.assert_equal([255, 0, 0, 255], raw_pixel(snap, x, y), "pixel #{x}, #{y}")
+    end
+  end
+end
+
+EngineTest.test('raw_data= changes the picture that blt copies') do
+  EngineTest.bitmap(SIZE, SIZE) do |bitmap|
+    bitmap.raw_data = ([0, 0, 255, 255].pack('C4') * (SIZE * SIZE / 2)) +
+                      ([0, 255, 0, 255].pack('C4') * (SIZE * SIZE / 2))
+    EngineTest.bitmap(SIZE, SIZE) do |copy|
+      copy.blt(0, 0, bitmap, bitmap.rect)
+      EngineTest.assert_pixel(copy, [5, 0], [0, 0, 255, 255], 'top')
+      EngineTest.assert_pixel(copy, [5, SIZE - 1], [0, 255, 0, 255], 'bottom')
+    end
+  end
+end
+
+EngineTest.test('to_file saves what blt drew') do
+  drawn_bitmap do |bitmap|
+    saved_copy(bitmap) do |copy|
+      EngineTest.assert_equal([SIZE, SIZE], [copy.width, copy.height], 'size')
+      EngineTest.assert_pixel(copy, [5, 5], [255, 0, 0, 255], 'pixel 5, 5')
+    end
+  end
+end
+
+EngineTest.test('to_file saves a picture of the screen') do
+  red_screen do |snap|
+    saved_copy(snap) do |copy|
+      EngineTest.assert_equal([WIDTH, HEIGHT], [copy.width, copy.height], 'size')
+      EngineTest.assert_pixel(copy, [WIDTH - 1, HEIGHT - 1], [255, 0, 0, 255], 'last pixel')
+    end
+  end
+end
+
+EngineTest.test('a native Mode 7 write changes the picture that blt copies') do
+  drawn_bitmap do |bitmap|
+    HM7::Native.apply_opacity(bitmap, 128)
+    EngineTest.bitmap(SIZE, SIZE) do |copy|
+      copy.blt(0, 0, bitmap, bitmap.rect)
+      EngineTest.assert_equal(128, copy.get_pixel(5, 5).alpha.round, 'alpha of pixel 5, 5')
+    end
+  end
+end
+
+EngineTest.test('a clone has what blt drew') do
+  drawn_bitmap do |bitmap|
+    EngineTest.owning(bitmap.clone) do |copy|
+      EngineTest.assert_equal([255, 0, 0, 255], raw_pixel(copy, 5, 5), 'raw pixel 5, 5')
+      EngineTest.assert_pixel(copy, [5, 5], [255, 0, 0, 255], 'pixel 5, 5')
     end
   end
 end
