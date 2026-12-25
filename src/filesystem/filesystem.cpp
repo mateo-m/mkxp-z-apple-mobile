@@ -44,6 +44,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
@@ -344,6 +345,20 @@ struct FileSystemPrivate {
   /* Maps: lower case directory path,
    * To:   list of lower case filenames */
   BoostHash<std::string, std::vector<std::string>> fileLists;
+  /* Maps: lower case directory path,
+   * To:   each mixed case path that PhysFS has for it. An archive can
+   *       have "Data" and the game folder "data". */
+  BoostHash<std::string, std::vector<std::string>> folderPaths;
+  /* Maps: lower case directory path,
+   * To:   the stamps of its folderPaths at their last live listing */
+  BoostHash<std::string, std::string> listStamps;
+
+  /* PhysFS gives the name of a folder once for each mount that has it */
+  void addFolderPath(const std::string &lowerCase, const std::string &path) {
+    std::vector<std::string> &paths = folderPaths[lowerCase];
+    if (std::find(paths.begin(), paths.end(), path) == paths.end())
+      paths.push_back(path);
+  }
 
   /* This is for compatibility with games that take Windows'
    * case insensitivity for granted */
@@ -395,6 +410,7 @@ FileSystem::~FileSystem() {
 
 void FileSystem::addPath(const char *path, const char *mountpoint, bool reload) {
   /* Try the normal mount first */
+    p->listStamps.clear();
     int state = PHYSFS_mount(path, mountpoint, 1);
   if (!state) {
     /* If it didn't work, try mounting via a wrapped
@@ -413,7 +429,7 @@ void FileSystem::addPath(const char *path, const char *mountpoint, bool reload) 
 }
 
 void FileSystem::removePath(const char *path, bool reload) {
-    
+    p->listStamps.clear();
     if (!PHYSFS_unmount(path)) {
         PHYSFS_ErrorCode err = PHYSFS_getLastErrorCode();
         throw Exception(Exception::PHYSFSError, "Failed to unmount %s (%s)", path, PHYSFS_getErrorByCode(err));
@@ -433,6 +449,87 @@ static std::string toLower(std::string str) {
   return str;
 }
 
+/* Finds the folders on disk that PhysFS lists for `dir`. Returns false
+ * when the names and types in `dir` do not depend on those folders and
+ * the mounted archives alone. */
+static bool
+findDiskFolders(const char *dir,
+                std::vector<std::pair<std::string, struct stat>> &folders) {
+  bool complete = true;
+
+  char **mounts = PHYSFS_getSearchPath();
+  for (char **mount = mounts; *mount; ++mount) {
+    const char *point = PHYSFS_getMountPoint(*mount);
+    if (strcmp(point, "/") != 0) {
+      if ((std::string(dir) + "/").compare(0, strlen(point), point) == 0)
+        complete = false;
+      continue;
+    }
+
+    std::string path = std::string(*mount) + "/" + dir;
+    struct stat info;
+    if (lstat(path.c_str(), &info) != 0)
+      continue;
+    /* PhysFS does not list a linked folder, but PHYSFS_stat looks in it. */
+    if (S_ISLNK(info.st_mode))
+      complete = false;
+    else if (S_ISDIR(info.st_mode))
+      folders.push_back(std::make_pair(path, info));
+  }
+  PHYSFS_freeList(mounts);
+
+  return complete;
+}
+
+/* Finds the folders on disk that PhysFS lists for `dir`. Returns false
+ * when a change in `dir` could leave their time stamps as they are. */
+static bool
+findStampedFolders(const char *dir,
+                   std::vector<std::pair<std::string, struct stat>> &folders) {
+#ifdef __APPLE__
+  if (!findDiskFolders(dir, folders))
+    return false;
+
+  /* The root of an exFAT volume always has the same time, and other
+   * folders there have steps of 10 ms. APFS has steps of 1 ns. */
+  for (const auto &folder : folders)
+    if (folder.second.st_ctimespec.tv_nsec % 10000000 == 0)
+      return false;
+  return true;
+#else
+  return false;
+#endif
+}
+
+/* Two equal stamps mean that `dir` did not change between them. Returns
+ * an empty string when a change could leave the stamp as it is. */
+static std::string stampFolder(const char *dir) {
+#ifdef __APPLE__
+  std::vector<std::pair<std::string, struct stat>> folders;
+  if (!findStampedFolders(dir, folders))
+    return std::string();
+
+  std::string stamp = std::string(dir) + '\n';
+  for (const auto &folder : folders) {
+    const struct stat &info = folder.second;
+    const struct timespec &changed = info.st_ctimespec;
+
+    /* The clock behind the stamp can have longer steps than the stamp, so
+     * the next change could get the time of the last one. */
+    if (time(NULL) - changed.tv_sec < 2)
+      return std::string();
+
+    stamp += folder.first + '\n' + std::to_string(info.st_dev) + ' ' +
+             std::to_string(info.st_ino) + ' ' +
+             std::to_string(changed.tv_sec) + ' ' +
+             std::to_string(changed.tv_nsec) + '\n';
+  }
+  return stamp;
+#else
+  return std::string();
+#endif
+}
+
 /* PHYSFS_stat makes two system calls for each file on disk, and readdir
  * gives the type of a file for free. The result counts, for each lower
  * case name in `names`, the mounts that do not list it as a regular file
@@ -446,39 +543,17 @@ countUnsureTypes(const char *dir, const std::vector<std::string> &names) {
 #ifdef DT_REG
   /* PhysFS skips linked folders when links are not allowed, and opendir
    * does not. */
-  bool comparable = PHYSFS_symbolicLinksPermitted();
-  std::vector<std::string> folders;
-
-  char **mounts = PHYSFS_getSearchPath();
-  for (char **mount = mounts; *mount; ++mount) {
-    const char *point = PHYSFS_getMountPoint(*mount);
-    if (strcmp(point, "/") != 0) {
-      if ((std::string(dir) + "/").compare(0, strlen(point), point) == 0)
-        comparable = false;
-      continue;
-    }
-
-    std::string path = std::string(*mount) + "/" + dir;
-    struct stat info;
-    if (lstat(path.c_str(), &info) != 0)
-      continue;
-    /* PhysFS does not list a linked folder, but PHYSFS_stat looks in it. */
-    if (S_ISLNK(info.st_mode))
-      comparable = false;
-    else if (S_ISDIR(info.st_mode))
-      folders.push_back(path);
-  }
-  PHYSFS_freeList(mounts);
-
-  if (!comparable || folders.empty())
+  std::vector<std::pair<std::string, struct stat>> folders;
+  if (!PHYSFS_symbolicLinksPermitted() || !findDiskFolders(dir, folders) ||
+      folders.empty())
     return unsure;
 
   for (const std::string &name : names)
     ++unsure[toLower(name)];
 
   bool allFiles = true, allAscii = true;
-  for (const std::string &folder : folders) {
-    DIR *listing = opendir(folder.c_str());
+  for (const auto &folder : folders) {
+    DIR *listing = opendir(folder.first.c_str());
     if (!listing)
       continue;
     while (struct dirent *entry = readdir(listing)) {
@@ -503,6 +578,26 @@ countUnsureTypes(const char *dir, const std::vector<std::string> &names) {
 #endif
 
   return unsure;
+}
+
+/* Lists `dir`. The second value of an entry is true for a name that is
+ * surely not a folder. Returns false when PhysFS did not list it all. */
+static bool listFolder(const char *dir,
+                       std::vector<std::pair<std::string, bool>> &entries) {
+  std::vector<std::string> names;
+  std::unordered_map<std::string, int> unsure;
+  bool listed = PHYSFS_enumerate(dir, listEnumCB, &names) != 0;
+  /* After an error, `names` does not have the entries of the mounts that
+   * follow, and a count that includes them would be too low. */
+  if (listed)
+    unsure = countUnsureTypes(dir, names);
+
+  for (const std::string &name : names) {
+    auto found = unsure.find(toLower(name));
+    entries.push_back(
+        std::make_pair(name, found != unsure.end() && found->second == 0));
+  }
+  return listed;
 }
 
 struct CacheEnumData {
@@ -547,6 +642,8 @@ static void cacheEntry(CacheEnumData &data, const char *origdir,
     /* Create a new list for this directory */
     std::vector<std::string> &list = data.p->fileLists[lowerCase];
 
+    data.p->addFolderPath(lowerCase, originalPath);
+
     /* Iterate over its contents */
     data.fileLists.push(&list);
     cacheFolder(data, originalPath);
@@ -570,18 +667,10 @@ static void cacheEntry(CacheEnumData &data, const char *origdir,
 }
 
 static void cacheFolder(CacheEnumData &data, const char *dir) {
-  std::vector<std::string> names;
-  std::unordered_map<std::string, int> unsure;
-  /* After an error, `names` does not have the entries of the mounts that
-   * follow, and a count that includes them would be too low. */
-  if (PHYSFS_enumerate(dir, listEnumCB, &names))
-    unsure = countUnsureTypes(dir, names);
-
-  for (const std::string &name : names) {
-    auto found = unsure.find(toLower(name));
-    cacheEntry(data, dir, name.c_str(),
-               found != unsure.end() && found->second == 0);
-  }
+  std::vector<std::pair<std::string, bool>> entries;
+  listFolder(dir, entries);
+  for (const auto &entry : entries)
+    cacheEntry(data, dir, entry.first.c_str(), entry.second);
 }
 
 void FileSystem::createPathCache() {
@@ -589,6 +678,7 @@ void FileSystem::createPathCache() {
 
   CacheEnumData data(p);
   data.fileLists.push(&p->fileLists[""]);
+  p->addFolderPath("", "");
   cacheFolder(data, "");
 
   p->havePathCache = true;
@@ -601,6 +691,8 @@ void FileSystem::reloadPathCache() {
 
     p->fileLists.clear();
     p->pathCache.clear();
+    p->folderPaths.clear();
+    p->listStamps.clear();
     createPathCache();
 }
 
@@ -625,21 +717,14 @@ struct DirRefreshEnumData {
       : p(p), list(list), lowerDir(lowerDir) {}
 };
 
-static PHYSFS_EnumerateCallbackResult
-dirRefreshEnumCB(void *d, const char *origdir, const char *fname) {
-  DirRefreshEnumData &data = *static_cast<DirRefreshEnumData *>(d);
+static void refreshEntry(DirRefreshEnumData &data, const char *origdir,
+                         const char *fname, bool isFile) {
   char originalPath[512];
 
   if (!*origdir)
     snprintf(originalPath, sizeof(originalPath), "%s", fname);
   else
     snprintf(originalPath, sizeof(originalPath), "%s/%s", origdir, fname);
-
-  PHYSFS_Stat stat;
-  PHYSFS_stat(originalPath, &stat);
-
-  if (stat.filetype == PHYSFS_FILETYPE_DIRECTORY)
-    return PHYSFS_ENUM_OK;
 
   char filename[512];
   strcpySafe(filename, fname, sizeof(filename), -1);
@@ -652,10 +737,103 @@ dirRefreshEnumCB(void *d, const char *origdir, const char *fname) {
       ? lowerFilename
       : data.lowerDir + "/" + lowerFilename;
 
+  if (!isFile) {
+    PHYSFS_Stat stat;
+    PHYSFS_stat(originalPath, &stat);
+
+    if (stat.filetype == PHYSFS_FILETYPE_DIRECTORY) {
+      data.p->addFolderPath(lowerFull, originalPath);
+      return;
+    }
+  }
+
   data.list->push_back(lowerFilename);
   data.p->pathCache.insert(lowerFull, originalPath);
+}
 
-  return PHYSFS_ENUM_OK;
+static bool hasStamps(const std::vector<std::string> &paths) {
+  for (const std::string &path : paths) {
+    std::vector<std::pair<std::string, struct stat>> folders;
+    if (!findStampedFolders(path.c_str(), folders))
+      return false;
+  }
+  return true;
+}
+
+/* A disk that ignores case finds a folder under each spelling. Returns
+ * true when `paths` already have all the folders on disk of `path`. */
+static bool hasSameFolders(const std::vector<std::string> &paths,
+                           const std::string &path) {
+  std::vector<std::pair<std::string, struct stat>> folders, known;
+  if (!findDiskFolders(path.c_str(), folders) || folders.empty())
+    return false;
+  for (const std::string &other : paths)
+    findDiskFolders(other.c_str(), known);
+
+  for (const auto &folder : folders) {
+    bool found = false;
+    for (const auto &other : known)
+      found = found || (folder.second.st_dev == other.second.st_dev &&
+                        folder.second.st_ino == other.second.st_ino);
+    if (!found)
+      return false;
+  }
+  return true;
+}
+
+/* Lists `dir` again, and first the folders above it, which can have a new
+ * folder with that name. `dir` is a path-cache key, and `odir` has the
+ * letter case of the caller. A folder that did not change since its last
+ * listing has nothing new, and a large one takes a few frames to list, so
+ * it is not listed again. Returns the files, or nothing without a listing. */
+static std::vector<std::string> refreshFolder(FileSystemPrivate *p,
+                                              const std::string &dir,
+                                              const std::string &odir) {
+  /* PhysFS does not list the folders in an unreadable one, and a file in
+   * one mount can hide a folder with its name in another. */
+  if (PHYSFS_exists(odir.c_str()) && !hasSameFolders(p->folderPaths[dir], odir))
+    p->addFolderPath(dir, odir);
+
+  if (!dir.empty()) {
+    size_t slash = dir.rfind('/');
+    size_t length = slash == std::string::npos ? 0 : slash;
+    std::string parent = dir.substr(0, length);
+    /* Without stamps, each missing file would list the parent again, so
+     * only an unknown folder is worth that. */
+    if (p->folderPaths[dir].empty() || hasStamps(p->folderPaths[parent]))
+      refreshFolder(p, parent, odir.substr(0, length));
+  }
+
+  /* From before the listing, so a change during it counts as new. */
+  const std::vector<std::string> &paths = p->folderPaths[dir];
+  std::string stamp;
+  for (const std::string &path : paths) {
+    std::string part = stampFolder(path.c_str());
+    if (part.empty()) {
+      stamp.clear();
+      break;
+    }
+    stamp += part;
+  }
+
+  std::vector<std::string> fresh;
+  if (!stamp.empty() && p->listStamps[dir] == stamp)
+    return fresh;
+
+  DirRefreshEnumData refresh(p, &fresh, dir.c_str());
+  bool listed = true;
+  for (const std::string &path : paths) {
+    std::vector<std::pair<std::string, bool>> entries;
+    listed = listFolder(path.c_str(), entries) && listed;
+    for (const auto &entry : entries)
+      refreshEntry(refresh, path.c_str(), entry.first.c_str(), entry.second);
+  }
+
+  /* One of the paths can be unreadable. The cached list has more. */
+  p->listStamps[dir] = listed ? stamp : std::string();
+  if (listed)
+    p->fileLists[dir] = fresh;
+  return fresh;
 }
 
 struct FontSetsCBData {
@@ -799,11 +977,16 @@ openReadEnumCB(OpenReadEnumData &data, const char *dirpath,
   PHYSFS_File *phys = PHYSFS_openRead(fullPath);
 
   if (!phys) {
+    /* The game can delete a file that the cache still has. */
+    PHYSFS_ErrorCode error = PHYSFS_getLastErrorCode();
+    if (data.pathTrans && error == PHYSFS_ERR_NOT_FOUND)
+      return PHYSFS_ENUM_OK;
+
     /* Failing to open this file here means there must
      * be a deeper rooted problem somewhere within PhysFS.
      * Just abort alltogether. */
     data.stopSearching = true;
-    data.physfsError = PHYSFS_getErrorByCode(PHYSFS_getLastErrorCode());
+    data.physfsError = PHYSFS_getErrorByCode(error);
 
     return PHYSFS_ENUM_ERROR;
   }
@@ -958,40 +1141,16 @@ void FileSystem::openRead(OpenHandler &handler, const char *filename) {
    * files written afterwards (runtime-downloaded sprites etc.) miss
    * even though PhysFS can see them. Refresh just this directory's
    * cached listing from a live enumeration and retry, so the caller
-   * pays one readdir on a miss instead of a full-tree reload. The
-   * live enumeration uses the caller's original path case, which is
-   * correct for the files-written-at-runtime scenario (the game opens
-   * what it just wrote). A cached file with the same name and another
-   * extension can match and fail to read, so a miss is any search in
-   * which no handler took a file. */
+   * pays one readdir on a miss instead of a full-tree reload. A cached
+   * file with the same name and another extension can match and fail to
+   * read, so a miss is any search in which no handler took a file. */
   if (p->havePathCache && !data.stopSearching) {
-    char obuffer[512];
-    strcpySafe(obuffer, filename_nm.c_str(), sizeof(obuffer), -1);
-    nfc.toNFC(obuffer);
-    size_t olen = strlen(obuffer);
+    std::string odir = nfc.toNFC(filename_nm).substr(0, strlen(dir));
+    std::vector<std::string> fresh = refreshFolder(p, dir, odir);
+    openReadInOrder(data, dir, fresh, nfc);
 
-    char *odelim;
-    for (odelim = obuffer + olen; odelim > obuffer; --odelim)
-      if (*odelim == '/')
-        break;
-
-    const char *odir = "";
-    if (odelim != obuffer) {
-      *odelim = '\0';
-      odir = obuffer;
-    }
-
-    std::vector<std::string> fresh;
-    DirRefreshEnumData refresh(p, &fresh, dir);
-
-    if (PHYSFS_enumerate(odir, dirRefreshEnumCB, &refresh)) {
-      p->fileLists[dir] = fresh;
-
-      openReadInOrder(data, dir, fresh, nfc);
-
-      if (data.physfsError)
-        throw Exception(Exception::PHYSFSError, "PhysFS: %s", data.physfsError);
-    }
+    if (data.physfsError)
+      throw Exception(Exception::PHYSFSError, "PhysFS: %s", data.physfsError);
   }
 
   if (data.matchCount == 0)
