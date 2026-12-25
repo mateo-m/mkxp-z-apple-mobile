@@ -54,6 +54,7 @@
 #include <math.h>
 #include <algorithm>
 #include <functional>
+#include <limits>
 
 extern "C" {
 #include "libnsgif/libnsgif.h"
@@ -4563,11 +4564,11 @@ void Bitmap::taintArea(const IntRect &rect)
 }
 
 int Bitmap::maxSize(){
-    return glState.caps.maxTexSize;
+    return std::numeric_limits<int>::max();
 }
 
 int Bitmap::realMaxSize(){
-    return glState.caps.realMaxTexSize;
+    return effectivePageLimit();
 }
 
 void Bitmap::assumeRubyGC()

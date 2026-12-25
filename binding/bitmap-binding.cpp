@@ -828,10 +828,6 @@ RB_METHOD(bitmapGetMaxSize){
     return INT2NUM(Bitmap::maxSize());
 }
 
-/* Bitmap.max_size reports the configured limit, which a game's
- * mkxp.json may raise past the hardware. Scripts that build textures
- * (tileset paging, atlas builders) need the limit the GPU will really
- * accept, or every texture they make comes back black. */
 RB_METHOD(bitmapGetRealMaxSize){
     RB_UNUSED_PARAM;
     
