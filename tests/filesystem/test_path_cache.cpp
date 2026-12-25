@@ -466,6 +466,61 @@ TEST(missing_file_on_a_volume_with_coarse_time_stamps)
     }
 }
 
+/* Without time stamps, a folder that the cache knows is listed again for
+ * each missing file, and the folders above it are not. */
+TEST(missing_file_does_not_list_the_folders_above_on_a_coarse_volume)
+{
+    Volume volume(60, [](struct timespec &t) { t.tv_nsec = 0; });
+    int names[2];
+    for (int large : {0, 1}) {
+        Folders folders;
+        for (int i = 0; i < (large ? 300 : 5); ++i)
+            folders.file("first/Graphics/Pic" + std::to_string(i) + ".png");
+        folders.file("first/Graphics/Characters/Hero.png");
+        FileSystem fs("test", true);
+        folders.mount(fs);
+        fs.createPathCache();
+        countsForMiss(fs, "Graphics/Characters/None");
+        names[large] = countsForMiss(fs, "Graphics/Characters/None").names;
+    }
+    CHECK_EQ(names[0], names[1]);
+}
+
+TEST(missing_file_when_links_are_not_allowed)
+{
+    Volume quiet(60);
+    Folders folders;
+    folders.file("first/Graphics/Hero.png");
+    folders.file("target/Linked.png");
+    folders.link("first/Graphics/Linked.png", "../../target/Linked.png");
+    PHYSFS_permitSymbolicLinks(0);
+    FileSystem fs("test", false);
+    folders.mount(fs);
+    fs.createPathCache();
+    CHECK_EQ(std::string(), load(fs, "Graphics/Linked"));
+    CHECK_EQ(0, countsForMiss(fs, "Graphics/Linked").names);
+    stdfs::remove(folders.root / "first/Graphics/Linked.png");
+    folders.file("first/Graphics/Linked.png");
+    CHECK_EQ(std::string("x"), load(fs, "Graphics/Linked"));
+}
+
+/* The change is in the target, and the folder of the link stays as it is. */
+TEST(missing_file_behind_a_link_to_a_folder)
+{
+    Volume quiet(60);
+    Folders folders;
+    folders.file("target/Asset.png/Inner.txt");
+    folders.file("first/Data/Old.txt");
+    folders.link("first/Data/Asset.png", "../../target/Asset.png");
+    FileSystem fs("test", true);
+    folders.mount(fs);
+    fs.createPathCache();
+    CHECK_EQ(std::string(), load(fs, "Data/Asset"));
+    stdfs::remove_all(folders.root / "target/Asset.png");
+    folders.file("target/Asset.png");
+    CHECK_EQ(std::string("x"), load(fs, "Data/Asset"));
+}
+
 /* A link that moves to a folder with the same time stamp. */
 TEST(missing_file_in_a_folder_made_in_the_same_clock_step)
 {

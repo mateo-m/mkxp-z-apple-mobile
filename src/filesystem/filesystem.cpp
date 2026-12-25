@@ -455,9 +455,7 @@ static std::string toLower(std::string str) {
 static bool
 findDiskFolders(const char *dir,
                 std::vector<std::pair<std::string, struct stat>> &folders) {
-  /* PhysFS skips linked folders when links are not allowed, and opendir
-   * does not. */
-  bool complete = PHYSFS_symbolicLinksPermitted();
+  bool complete = true;
 
   char **mounts = PHYSFS_getSearchPath();
   for (char **mount = mounts; *mount; ++mount) {
@@ -483,12 +481,32 @@ findDiskFolders(const char *dir,
   return complete;
 }
 
+/* Finds the folders on disk that PhysFS lists for `dir`. Returns false
+ * when a change in `dir` could leave their time stamps as they are. */
+static bool
+findStampedFolders(const char *dir,
+                   std::vector<std::pair<std::string, struct stat>> &folders) {
+#ifdef __APPLE__
+  if (!findDiskFolders(dir, folders))
+    return false;
+
+  /* The root of an exFAT volume always has the same time, and other
+   * folders there have steps of 10 ms. APFS has steps of 1 ns. */
+  for (const auto &folder : folders)
+    if (folder.second.st_ctimespec.tv_nsec % 10000000 == 0)
+      return false;
+  return true;
+#else
+  return false;
+#endif
+}
+
 /* Two equal stamps mean that `dir` did not change between them. Returns
  * an empty string when a change could leave the stamp as it is. */
 static std::string stampFolder(const char *dir) {
 #ifdef __APPLE__
   std::vector<std::pair<std::string, struct stat>> folders;
-  if (!findDiskFolders(dir, folders))
+  if (!findStampedFolders(dir, folders))
     return std::string();
 
   std::string stamp = std::string(dir) + '\n';
@@ -496,10 +514,6 @@ static std::string stampFolder(const char *dir) {
     const struct stat &info = folder.second;
     const struct timespec &changed = info.st_ctimespec;
 
-    /* The root of an exFAT volume always has the same time, and other
-     * folders there have steps of 10 ms. APFS has steps of 1 ns. */
-    if (changed.tv_nsec % 10000000 == 0)
-      return std::string();
     /* The clock behind the stamp can have longer steps than the stamp, so
      * the next change could get the time of the last one. */
     if (time(NULL) - changed.tv_sec < 2)
@@ -527,8 +541,11 @@ countUnsureTypes(const char *dir, const std::vector<std::string> &names) {
   std::unordered_map<std::string, int> unsure;
 
 #ifdef DT_REG
+  /* PhysFS skips linked folders when links are not allowed, and opendir
+   * does not. */
   std::vector<std::pair<std::string, struct stat>> folders;
-  if (!findDiskFolders(dir, folders) || folders.empty())
+  if (!PHYSFS_symbolicLinksPermitted() || !findDiskFolders(dir, folders) ||
+      folders.empty())
     return unsure;
 
   for (const std::string &name : names)
@@ -734,6 +751,15 @@ static void refreshEntry(DirRefreshEnumData &data, const char *origdir,
   data.p->pathCache.insert(lowerFull, originalPath);
 }
 
+static bool hasStamps(const std::vector<std::string> &paths) {
+  for (const std::string &path : paths) {
+    std::vector<std::pair<std::string, struct stat>> folders;
+    if (!findStampedFolders(path.c_str(), folders))
+      return false;
+  }
+  return true;
+}
+
 /* Lists `dir` again, and first the folders above it, which can have a new
  * folder with that name. `dir` is a path-cache key, and `odir` has the
  * letter case of the caller. A folder that did not change since its last
@@ -742,16 +768,20 @@ static void refreshEntry(DirRefreshEnumData &data, const char *origdir,
 static std::vector<std::string> refreshFolder(FileSystemPrivate *p,
                                               const std::string &dir,
                                               const std::string &odir) {
-  if (!dir.empty()) {
-    size_t slash = dir.rfind('/');
-    size_t length = slash == std::string::npos ? 0 : slash;
-    refreshFolder(p, dir.substr(0, length), odir.substr(0, length));
-  }
-
   /* PhysFS does not list the folders in an unreadable one, and a file in
    * one mount can hide a folder with its name in another. */
   if (PHYSFS_exists(odir.c_str()))
     p->addFolderPath(dir, odir);
+
+  if (!dir.empty()) {
+    size_t slash = dir.rfind('/');
+    size_t length = slash == std::string::npos ? 0 : slash;
+    std::string parent = dir.substr(0, length);
+    /* Without stamps, each missing file would list the parent again, so
+     * only an unknown folder is worth that. */
+    if (p->folderPaths[dir].empty() || hasStamps(p->folderPaths[parent]))
+      refreshFolder(p, parent, odir.substr(0, length));
+  }
 
   /* From before the listing, so a change during it counts as new. */
   const std::vector<std::string> &paths = p->folderPaths[dir];
