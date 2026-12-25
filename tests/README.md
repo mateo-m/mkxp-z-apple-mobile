@@ -67,7 +67,8 @@ names, unreadable folders, and two asset folders with the same names,
 and its type checks do not grow with the number of files. A file that
 a game writes after a failed lookup is found by the next one, also on a
 volume with coarse time stamps, and a second failed lookup does not list
-the folder again. It links the static PhysFS of the macosx dependencies.
+the folder again. A lookup with another letter case in the folder name
+finds the same files, also in a folder that the game makes later. It links the static PhysFS of the macosx dependencies.
 CI does not run it.
 
 ```sh

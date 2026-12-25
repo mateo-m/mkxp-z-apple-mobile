@@ -565,14 +565,55 @@ TEST(missing_file_in_a_folder_mounted_later)
     CHECK_EQ(std::string(), load(fs, "Data/Archcase"));
 }
 
-/* The names in an archive have one letter case, so "data" lists nothing. */
+/* PhysFS finds the folder "Data" of the archive only by its exact case. */
 TEST(missing_file_in_an_archive_folder_with_another_letter_case)
 {
+    for (bool onDisk : {false, true}) {
+        Volume quiet(60);
+        Folders folders;
+        folders.file(onDisk ? "first/data/Disk.txt" : "first/Other.txt");
+        FileSystem fs("test", true);
+        fs.addPath(TEST_ARCHIVE);
+        folders.mount(fs);
+        fs.createPathCache();
+        for (const char *dir : {"data/", "DATA/", "Data/", "data/"}) {
+            CHECK_EQ(std::string(), load(fs, std::string(dir) + "None"));
+            for (const char *ask : {"data/", "DATA/", "Data/"}) {
+                CHECK(load(fs, std::string(ask) + "Archcase") != "");
+                CHECK_EQ(std::string(onDisk ? "x" : ""), load(fs, std::string(ask) + "Disk"));
+            }
+        }
+        CHECK_EQ(0, countsForMiss(fs, "data/None").names);
+    }
+}
+
+TEST(missing_file_in_a_folder_made_later_with_another_letter_case)
+{
+    Volume quiet(60);
+    Folders folders;
+    folders.file("first/Data/Old.txt");
     FileSystem fs("test", true);
-    fs.addPath(TEST_ARCHIVE);
+    folders.mount(fs);
     fs.createPathCache();
-    CHECK_EQ(std::string(), load(fs, "data/None"));
-    CHECK(load(fs, "Data/Archcase") != "");
+    CHECK_EQ(std::string(), load(fs, "data/new/sub/hero"));
+    folders.file("first/Data/New/Sub/Hero.txt");
+    CHECK_EQ(std::string("x"), load(fs, "data/new/sub/hero"));
+    CHECK_EQ(0, countsForMiss(fs, "data/new/sub/none").names);
+}
+
+TEST(missing_file_that_the_game_deleted)
+{
+    Volume quiet(60);
+    Folders folders;
+    folders.file("first/Data/Hero.txt");
+    FileSystem fs("test", true);
+    folders.mount(fs);
+    fs.createPathCache();
+    CHECK_EQ(std::string("x"), load(fs, "Data/Hero"));
+    stdfs::remove(folders.root / "first/Data/Hero.txt");
+    CHECK_EQ(std::string(), load(fs, "Data/Hero"));
+    folders.file("first/Data/Hero.png");
+    CHECK_EQ(std::string("x"), load(fs, "Data/Hero"));
 }
 
 /* PhysFS stops at the unreadable folder and does not list the third mount. */
@@ -593,6 +634,7 @@ TEST(missing_file_with_an_unreadable_folder_between_two_mounts)
         CHECK(countsForMiss(fs, "Data/Third").names > 0);
         folders.file("first/Data/New.txt");
         CHECK_EQ(std::string(), load(fs, "Data/Third"));
+        CHECK_EQ(std::string("x"), load(fs, "Data/New"));
         chmod(locked.c_str(), 0755);
         CHECK_EQ(std::string("x"), load(fs, "Data/Third"));
         CHECK_EQ(std::string("x"), load(fs, "Data/Second"));
