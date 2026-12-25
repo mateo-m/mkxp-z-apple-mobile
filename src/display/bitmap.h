@@ -98,19 +98,21 @@ public:
 	Color getPixel(int x, int y) const;
 	void setPixel(int x, int y, const Color &color);
     
-    bool getRaw(void *output, int output_size);
+    bool getRaw(void *output, int output_size) const;
     void replaceRaw(void *pixel_data, int size);
 
     /* Sub-rect CPU->GPU upload. Uploads the rectangle `[x, y, w, h)`
      * from the bitmap's cached CPU shadow surface (the one returned
-     * by `surface()`) into the matching region of the GPU texture,
+     * by `loadSurface()`) into the matching region of the GPU texture,
      * without re-allocating the texture and without discarding the
      * shadow. This is the fast path for callers that paint directly
      * into the shadow surface every frame (e.g. the H-Mode7 software
      * rasterizer) -- using it avoids the full-texture realloc and the
      * next-frame `glReadPixels` round-trip that `replaceRaw` forces
      * via `onModified(true)`. No-op for mega surfaces (they have no
-     * GPU texture) and for bitmaps without a CPU shadow yet. */
+     * GPU texture) and for bitmaps without a CPU shadow yet.
+     * With a high-res copy of another size, it replaces the whole
+     * picture and drops the shadow. */
     void uploadCPURect(int x, int y, int w, int h);
 
     void saveToFile(const char *filename);
@@ -149,7 +151,10 @@ public:
 	void drawPagedQuad(ShaderBase &shader, const Vec2i &translation,
 	                   const FloatRect &srcRect, const FloatRect &dstRect,
 	                   const Vec4 &color, bool smooth) const;
+    /* The CPU pixels already in memory, or null */
     SDL_Surface *surface() const;
+    /* The CPU pixels, read from the GPU when needed. Owned by the bitmap. */
+    SDL_Surface *loadSurface() const;
 	SDL_Surface *megaSurface() const;
 	void ensureNonMega() const;
     void ensureNonAnimated() const;
