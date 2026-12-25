@@ -85,7 +85,7 @@ probe_section = <<-RUBY
   end
 RUBY
 battle_scene = "class BattleScene\n  ACTORS = 4\nend\n"
-nested_probe = "begin\n  BattleScene::ENEMIES\nrescue NameError\n  :missing\nend\n"
+nested_probe = "begin\n  BattleScene::ENEMIES\n  :found\nrescue NameError\n  :missing\nend\n"
 $RGSS_SCRIPTS = [[0, 'Top:Skill', '', probe_section],
                  [0, 'Battle', '', battle_scene],
                  [0, 'Nested', '', nested_probe],
@@ -106,9 +106,18 @@ assert_eq(run_section(6, $RGSS_SCRIPTS[6][3]), IOS::NullStub,
           'a constant from a section that failed stays a stub')
 assert_eq(run_section(7, $RGSS_SCRIPTS[7][3]), :missing, 'a Shift JIS section name does not break the lookup')
 
+# Values that a script uses, on a line of their own.
+values = ["position =\n  N03::ACTOR_POSITION\n", "[1,\n # the add-on\n N03::ACTOR_POSITION\n].last\n",
+          "def add_on_position\n  N03::ACTOR_POSITION\n\nend\nadd_on_position\n",
+          "if true\n  N03::ACTOR_POSITION\nelse\n  1\nend\n"]
+$RGSS_SCRIPTS = values.map { |code| [0, 'Values', '', code] }
+values.each_with_index do |code, index|
+  assert_eq(run_section(index, code), IOS::NullStub, "a value on its own line stays a stub: #{code.inspect}")
+end
+
 $RGSS_SCRIPTS = [[0, 'Other game', '', "class Unrelated\nend\n"],
                  [0, 'Idioma Selector', '', "class LanguageScene\nend\n"]]
 assert_eq(run_section(0, 'begin; LanguageScene; rescue NameError; :missing; end'), :missing,
           'a new script list is read again')
 
-test_passed('test_game_constants', 13)
+test_passed('test_game_constants', 17)

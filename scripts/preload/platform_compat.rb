@@ -556,6 +556,10 @@ module IOS
   SECTION_FRAME_RE = /\A(?:(\d+):|Section(\d+):|\{(\d+)\}:)/.freeze
   FRAME_LINE_RE = /:(\d+)(?::in .*)?\z/.freeze
   LONE_CONSTANT_RE = /\A\s*(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\s*(?:(?:rescue\b|#).*)?\z/.freeze
+  # A line that the next one continues, and a line that ends the
+  # expression or the body before it.
+  OPEN_LINE_RE = %r{(?:[=,(\[+\-*/&<>:\\.]|\|\||\s\?|\b(?:and|or|not|return))\s*(?:#.*)?\z}.freeze
+  CLOSING_LINE_RE = /\A\s*(?:(?:end|else|elsif|when|ensure)\b|[)\]},.]|&\.)/.freeze
   CONST_GET_FRAME_RE = /[`'#.]const_get'\z/.freeze
 
   # Name => index of the first section that declares it at column 0.
@@ -568,7 +572,8 @@ module IOS
     @game_constant_sections = {}
     @game_classes = {}
     @constant_probes = {}
-    section_codes.each_with_index do |code, index|
+    @section_codes = read_section_codes(scripts)
+    @section_codes.each_with_index do |code, index|
       code.to_s.scan(TOP_LEVEL_CONSTANT_RE) do |declared, assigned|
         @game_constant_sections[declared || assigned] ||= index
         @game_classes[declared] = true if declared
@@ -578,8 +583,7 @@ module IOS
   end
 
   # The source of each section, nil for a section without one.
-  def self.section_codes
-    scripts = $RGSS_SCRIPTS
+  def self.read_section_codes(scripts)
     return [] unless scripts.is_a?(Array)
 
     scripts.map do |script|
@@ -610,38 +614,51 @@ module IOS
     index
   end
 
-  # A statement that is only a constant has no use but to find out if
-  # the constant exists. King Exit looks for an optional battle script
-  # that way, and rescues the NameError. A name that a section declares
-  # keeps the stub, because that section can have failed on iOS.
+  # A statement that is only a constant, with a value that nothing
+  # reads, has no use but to find out if the constant exists. King Exit
+  # looks for an optional battle script that way, and rescues the
+  # NameError. A name that a section declares keeps the stub, because
+  # that section can have failed on iOS.
   def self.constant_probe?(name, frame)
     game_constant_sections
     key = [name, frame]
     return @constant_probes[key] if @constant_probes.key?(key)
 
-    @constant_probes[key] = LONE_CONSTANT_RE.match(source_line(frame)) ? !declared?(name) : false
+    @constant_probes[key] = lone_constant?(frame) && !declared?(name)
   end
 
   # Ruby 1.8 leaves the top level of a script out of `caller`, but not
   # out of the backtrace of an exception.
   def self.top_level_frame
-    raise
+    raise 'position'
   rescue RuntimeError => e
     e.backtrace.last
   end
 
-  def self.source_line(frame)
+  def self.lone_constant?(frame)
+    before, line, after = source_lines(frame)
+    return false unless line =~ LONE_CONSTANT_RE && before !~ OPEN_LINE_RE
+
+    line =~ /\srescue\b/ || after !~ CLOSING_LINE_RE
+  end
+
+  # The line of a frame, between the nearest lines with code.
+  def self.source_lines(frame)
     section = SECTION_FRAME_RE.match(binary(frame))
     line = FRAME_LINE_RE.match(binary(frame))
-    return '' unless section && line
+    return unless section && line
 
-    code = section_codes[(section[1] || section[2] || section[3]).to_i]
-    code.to_s.split("\n")[line[1].to_i - 1].to_s
+    lines = @section_codes[(section[1] || section[2] || section[3]).to_i].to_s.split("\n")
+    index = line[1].to_i - 1
+    code_line = /\A\s*[^\s#]/
+    before = lines[0...index].reverse.find { |other| other =~ code_line }
+    after = lines[(index + 1)..-1].to_a.find { |other| other =~ code_line }
+    [before.to_s, lines[index].to_s, after.to_s]
   end
 
   def self.declared?(name)
     declaration = /\b(?:class|module)[ \t]+(?:\w+::)*#{name}\b|\b#{name}[ \t]*=(?![=~>])/
-    section_codes.any? { |code| code =~ declaration }
+    @section_codes.any? { |code| code =~ declaration }
   end
 
   # Windows raises NameError for a game constant whose section has not

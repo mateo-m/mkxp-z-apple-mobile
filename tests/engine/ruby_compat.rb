@@ -20,7 +20,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('ruby-compat', 19)
+EngineTest.suite('ruby-compat', 20)
 
 # A path with no per-cent sign in it, and a spare argument after it.
 # Pokemon Essentials writes many calls in this shape.
@@ -140,6 +140,12 @@ EngineTest.test('a script that only names a constant finds out that it is missin
   ensure
     $RGSS_SCRIPTS = scripts
   end
+end
+
+# On Ruby 1.8 the hook raises an error of its own to read the position.
+EngineTest.test('a missing constant in a rescue clause does not raise the rescued error again') do
+  code = "begin\n  raise LoadError, 'no dll'\nrescue LoadError\n  EngineTestFallback\nend\n"
+  EngineTest.assert_equal(IOS::NullStub, eval(code, TOPLEVEL_BINDING, '000:Battle'), 'the constant') # rubocop:disable Security/Eval
 end
 
 # Essentials writes $game_variables with Marshal.dump. A missing
