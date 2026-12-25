@@ -20,7 +20,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('ruby-compat', 18)
+EngineTest.suite('ruby-compat', 19)
 
 # A path with no per-cent sign in it, and a spare argument after it.
 # Pokemon Essentials writes many calls in this shape.
@@ -127,6 +127,19 @@ EngineTest.test('const_get of a missing constant raises NameError, and code stil
   # rubocop:enable Style/RescueModifier
   EngineTest.assert_equal(1, EngineTestSettings.const_get(:SWI), 'const_get(:SWI)')
   EngineTest.assert_equal(IOS::NullStub, EngineTestSettings::MISSING_Z, 'EngineTestSettings::MISSING_Z')
+end
+
+# King Exit looks for an optional battle script this way, and takes a
+# stub as proof that the player has it.
+EngineTest.test('a script that only names a constant finds out that it is missing') do
+  scripts = $RGSS_SCRIPTS
+  code = "begin\n  EngineTestAddOn::POSITION\n  :found\nrescue NameError\n  :missing\nend\n"
+  begin
+    $RGSS_SCRIPTS = [[0, 'Battle', '', code]]
+    EngineTest.assert_equal(:missing, eval(code, TOPLEVEL_BINDING, '000:Battle'), 'the check') # rubocop:disable Security/Eval
+  ensure
+    $RGSS_SCRIPTS = scripts
+  end
 end
 
 # Essentials writes $game_variables with Marshal.dump. A missing

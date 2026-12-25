@@ -71,9 +71,44 @@ assert_eq(run_section(1, 'NotInTheGame'), IOS::NullStub,
 assert_eq(run_section(3, 'LanguageScene'), IOS::NullStub,
           'once the declaring section ran, a missing class is a stub again')
 
+# The skill-name script of King Exit looks for a side-view battle
+# script like this. The stub answered yes, so the script called
+# methods of the missing one and each attack ended the game.
+probe_section = <<-RUBY
+  def sideview?
+    begin
+      N03::ACTOR_POSITION
+      return true
+    rescue
+      return false
+    end
+  end
+RUBY
+battle_scene = "class BattleScene\n  ACTORS = 4\nend\n"
+nested_probe = "begin\n  BattleScene::ENEMIES\nrescue NameError\n  :missing\nend\n"
+$RGSS_SCRIPTS = [[0, 'Top:Skill', '', probe_section],
+                 [0, 'Battle', '', battle_scene],
+                 [0, 'Nested', '', nested_probe],
+                 [0, 'Modifier', '', "N03 rescue :missing # optional\n"],
+                 [0, 'Value', '', "position = N03::ACTOR_POSITION\n"],
+                 [0, 'Failed', '', "  module Fmod\n  end\n"],
+                 [0, 'Declared', '', "Fmod\n"],
+                 [0, "\x82\x65", '', "N03 rescue :missing\n"]]
+run_section(0, probe_section)
+assert_eq(sideview?, false, 'a statement that is only an undeclared constant raises NameError')
+run_section(1, battle_scene)
+assert_eq(run_section(2, nested_probe), :missing,
+          'an undeclared constant of a game class raises NameError')
+assert_eq(run_section(3, $RGSS_SCRIPTS[3][3]), :missing, 'a rescue modifier gets the NameError')
+assert_eq(run_section(4, $RGSS_SCRIPTS[4][3]), IOS::NullStub,
+          'a constant that the script uses stays a stub')
+assert_eq(run_section(6, $RGSS_SCRIPTS[6][3]), IOS::NullStub,
+          'a constant from a section that failed stays a stub')
+assert_eq(run_section(7, $RGSS_SCRIPTS[7][3]), :missing, 'a Shift JIS section name does not break the lookup')
+
 $RGSS_SCRIPTS = [[0, 'Other game', '', "class Unrelated\nend\n"],
                  [0, 'Idioma Selector', '', "class LanguageScene\nend\n"]]
 assert_eq(run_section(0, 'begin; LanguageScene; rescue NameError; :missing; end'), :missing,
           'a new script list is read again')
 
-test_passed('test_game_constants', 7)
+test_passed('test_game_constants', 13)
