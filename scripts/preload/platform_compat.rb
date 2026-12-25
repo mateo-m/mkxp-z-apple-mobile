@@ -446,8 +446,9 @@ end
 # inside a partially-defined module like Berka::NetErrorErr - resolves to
 # a safe stub rather than raising NameError. The hook raises NameError,
 # as Windows does, for a `const_get` of a name that no game section
-# declares as a class or a module, for a PB* data table, and for a
-# game constant whose section has not run yet.
+# declares as a class or a module, for a PB* data table, for a game
+# constant whose section has not run yet, and for a statement that
+# only looks whether a constant exists.
 #
 # Two kinds of stubs are returned:
 #
@@ -553,6 +554,12 @@ module IOS
   PB_DATA_TABLE_RE = /\APB[A-Z]/.freeze
   TOP_LEVEL_CONSTANT_RE = /^(?:(?:class|module)[ \t]+([A-Z]\w*)(?![\w:])|([A-Z]\w*)[ \t]*=(?![=~>]))/.freeze
   SECTION_FRAME_RE = /\A(?:(\d+):|Section(\d+):|\{(\d+)\}:)/.freeze
+  FRAME_LINE_RE = /:(\d+)(?::in .*)?\z/.freeze
+  LONE_CONSTANT_RE = /\A\s*(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\s*(?:(?:rescue\b|#).*)?\z/.freeze
+  # A line that the next one continues, and a line that ends the
+  # expression or the body before it.
+  OPEN_LINE_RE = %r{(?:[=,(\[+\-*/&<>:\\.]|\|\||\s\?|\b(?:and|or|not|return))\s*(?:#.*)?\z}.freeze
+  CLOSING_LINE_RE = /\A\s*(?:(?:end|else|elsif|when|ensure)\b|[)\]},.]|&\.)/.freeze
   CONST_GET_FRAME_RE = /[`'#.]const_get'\z/.freeze
 
   # Name => index of the first section that declares it at column 0.
@@ -564,19 +571,30 @@ module IOS
     @game_constant_sections_for = scripts
     @game_constant_sections = {}
     @game_classes = {}
-    return @game_constant_sections unless scripts.is_a?(Array)
-
-    scripts.each_with_index do |script, index|
-      code = script[3] if script.is_a?(Array)
-      next unless code.is_a?(String)
-
-      code = code.dup.force_encoding('BINARY') if code.respond_to?(:force_encoding)
-      code.scan(TOP_LEVEL_CONSTANT_RE) do |declared, assigned|
+    @constant_probes = {}
+    @section_codes = read_section_codes(scripts)
+    @section_codes.each_with_index do |code, index|
+      code.to_s.scan(TOP_LEVEL_CONSTANT_RE) do |declared, assigned|
         @game_constant_sections[declared || assigned] ||= index
         @game_classes[declared] = true if declared
       end
     end
     @game_constant_sections
+  end
+
+  # The source of each section, nil for a section without one.
+  def self.read_section_codes(scripts)
+    return [] unless scripts.is_a?(Array)
+
+    scripts.map do |script|
+      code = script[3] if script.is_a?(Array)
+      binary(code) if code.is_a?(String)
+    end
+  end
+
+  # A regexp raises for a string with broken characters.
+  def self.binary(text)
+    text.respond_to?(:force_encoding) ? text.dup.force_encoding('BINARY') : text
   end
 
   # Class and module names that a section declares at column 0.
@@ -589,11 +607,58 @@ module IOS
   # like one. Nil outside the sections, for example in a postload.
   def self.running_section
     index = nil
-    caller.each do |frame|
-      match = SECTION_FRAME_RE.match(frame)
+    (caller << top_level_frame).each do |frame|
+      match = SECTION_FRAME_RE.match(binary(frame))
       index = (match[1] || match[2] || match[3]).to_i if match
     end
     index
+  end
+
+  # A statement that is only a constant, with a value that nothing
+  # reads, has no use but to find out if the constant exists. King Exit
+  # looks for an optional battle script that way, and rescues the
+  # NameError. A name that a section declares keeps the stub, because
+  # that section can have failed on iOS.
+  def self.constant_probe?(name, frame)
+    game_constant_sections
+    key = [name, frame]
+    return @constant_probes[key] if @constant_probes.key?(key)
+
+    @constant_probes[key] = lone_constant?(frame) && !declared?(name)
+  end
+
+  # Ruby 1.8 leaves the top level of a script out of `caller`, but not
+  # out of the backtrace of an exception.
+  def self.top_level_frame
+    raise 'position'
+  rescue RuntimeError => e
+    e.backtrace.last
+  end
+
+  def self.lone_constant?(frame)
+    before, line, after = source_lines(frame)
+    return false unless line =~ LONE_CONSTANT_RE && before !~ OPEN_LINE_RE
+
+    line =~ /\srescue\b/ || after !~ CLOSING_LINE_RE
+  end
+
+  # The line of a frame, between the nearest lines with code.
+  def self.source_lines(frame)
+    section = SECTION_FRAME_RE.match(binary(frame))
+    line = FRAME_LINE_RE.match(binary(frame))
+    return unless section && line
+
+    lines = @section_codes[(section[1] || section[2] || section[3]).to_i].to_s.split("\n")
+    index = line[1].to_i - 1
+    code_line = /\A\s*[^\s#]/
+    before = lines[0...index].reverse.find { |other| other =~ code_line }
+    after = lines[(index + 1)..-1].to_a.find { |other| other =~ code_line }
+    [before.to_s, lines[index].to_s, after.to_s]
+  end
+
+  def self.declared?(name)
+    declaration = /\b(?:class|module)[ \t]+(?:\w+::)*#{name}\b|\b#{name}[ \t]*=(?![=~>])/
+    @section_codes.any? { |code| code =~ declaration }
   end
 
   # Windows raises NameError for a game constant whose section has not
@@ -693,6 +758,7 @@ class Module
     return _mkxp_orig_const_missing(name) unless Object.const_defined?(:IOS)
     return _mkxp_raise_name_error(name) if ::IOS.game_constant_not_loaded_yet?(name)
     return _mkxp_raise_name_error(name) if _mkxp_asked_by_const_get?(name)
+    return _mkxp_raise_name_error(name) if ::IOS.constant_probe?(name, caller.first || ::IOS.top_level_frame)
 
     # Pokemon Essentials keeps its data tables in PB* classes
     # (PBItems, PBSpecies, PBMoves, ...). A stub for an absent entry
