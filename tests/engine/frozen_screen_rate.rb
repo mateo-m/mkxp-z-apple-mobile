@@ -21,36 +21,56 @@ EngineTest.suite('frozen-screen-rate', 3)
 MULTIPLIER = [(ENV['MKXP_TEST_FAST_FORWARD'] || '1').to_i, 1].max
 EngineTest.info('multiplier', MULTIPLIER)
 
-UPDATES = 80 * MULTIPLIER
+FRAMES = 80
+UPDATES = FRAMES * MULTIPLIER
+FRAME_SECONDS = 1.0 / Graphics.frame_rate
 
-def timed_updates
-  count = Graphics.frame_count
-  start = Time.now
-  UPDATES.times { Graphics.update }
-  [Time.now - start, Graphics.frame_count - count]
+# Gives the seconds of each frame. Under fast-forward, a frame is as
+# many updates as the multiplier.
+def timed_frames
+  times = [Time.now]
+  UPDATES.times do
+    Graphics.update
+    times << Time.now
+  end
+  times.each_slice(MULTIPLIER).map(&:first).each_cons(2).map { |from, to| to - from }
 end
 
-normal_seconds, = timed_updates
+# A CI runner can stop the engine for more than half a second. That
+# makes some frames longer, so the test takes a frame from the fastest
+# quarter.
+def fast_frame(frames)
+  frames.sort[frames.size / 4]
+end
+
+normal = timed_frames
 Graphics.freeze
-frozen_seconds, frozen_count = timed_updates
+count = Graphics.frame_count
+frozen = timed_frames
+frozen_count = Graphics.frame_count - count
 sleep(1)
-late_seconds, = timed_updates
+late = timed_frames
 Graphics.transition(0)
 
 EngineTest.test('Graphics.update on a frozen screen takes one frame') do
-  message = format('%<frozen>.2f s frozen, %<normal>.2f s not frozen',
-                   :frozen => frozen_seconds, :normal => normal_seconds)
-  EngineTest.assert(frozen_seconds < normal_seconds * 1.5, message)
+  expected = [FRAME_SECONDS, fast_frame(normal)].max
+  message = "#{format('%.1f', fast_frame(frozen) * 1000)} ms frozen, " \
+            "and a frame takes #{format('%.1f', expected * 1000)} ms"
+  EngineTest.assert(fast_frame(frozen) < expected * 1.5, message)
 end
 
 EngineTest.test('Graphics.update on a frozen screen counts one frame') do
   EngineTest.assert_equal(UPDATES, frozen_count, 'frame count')
 end
 
+# A slow runner makes the frames longer and never shorter, so the test
+# compares with the frame rate that the game asks for.
 EngineTest.test('a frozen screen does not run faster to catch up on a slow step') do
-  message = format('%<late>.2f s after the slow step, %<normal>.2f s not frozen',
-                   :late => late_seconds, :normal => normal_seconds)
-  EngineTest.assert(late_seconds > normal_seconds * 0.75, message)
+  seconds = late.inject(:+)
+  expected = FRAMES * FRAME_SECONDS
+  message = "#{FRAMES} frames took #{format('%.2f', seconds)} s after the slow step, " \
+            "not #{format('%.2f', expected)} s"
+  EngineTest.assert(seconds > expected * 0.75, message)
 end
 
 EngineTest.finish

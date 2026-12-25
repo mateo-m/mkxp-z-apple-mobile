@@ -22,14 +22,14 @@ end
 
 events = [0x00, 0xC0, 0x00, 0x00, 0x90, 0x3C, 0x64, 0x8F, 0x00, 0x80, 0x3C, 0x40]
 midi = "MThd#{[6, 0, 1, 480].pack('Nnnn')}#{midi_track(events)}"
-File.binwrite('midi_tone.mid', midi)
+# rubocop:disable Style/FileWrite -- File.binwrite is not on Ruby 1.8.
+File.open('midi_tone.mid', 'wb') { |file| file.write(midi) }
+# rubocop:enable Style/FileWrite
 
 # The engine sends no event when the track starts, so the test reads the
-# position at each frame. The tests play through the null output of
-# OpenAL Soft. On a CI runner that output falls behind, and a position
-# read does not return until the output caught up: one read took 34
-# seconds. So the test counts frames, not seconds, and it wants only the
-# first position above zero.
+# position at each frame. On a CI runner a position read can take long,
+# because it waits for the mixer of OpenAL Soft. So the test counts
+# frames, not seconds, and it wants only the first position above zero.
 FRAMES = 1200
 
 EngineTest.test('a MIDI track plays') do

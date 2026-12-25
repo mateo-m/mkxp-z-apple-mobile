@@ -15,30 +15,34 @@ end
 
 EngineTest.suite('sound-effect-read', 1)
 
-def kernel_ms
-  before = Process.times.stime
-  yield
-  (Process.times.stime - before) * 1000
+# The processor time of the game thread. The other threads of the engine
+# and the time that a busy CI runner takes away do not count. Ruby 1.8
+# and 1.9 have no clock for one thread, so there it is the kernel time
+# of the process.
+def processor_seconds
+  return Process.times.stime unless Process.respond_to?(:clock_gettime)
+
+  Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID)
 end
 
-# Ruby cannot count the reads of the process. The kernel time of the
-# process is the nearest value, but it is not the same on each
-# computer: the same play took 4 ms and 25 ms on two CI runners. So
-# the test compares it with the kernel time of one read for each byte
-# of the same file. On an M2 Pro, the play takes 0.02 times that with
-# reads in blocks, and 1.5 times that with one read for each byte.
+def processor_ms
+  before = processor_seconds
+  yield
+  (processor_seconds - before) * 1000
+end
+
 EngineTest.test('the first play of a sound effect reads its file in blocks') do
-  each_byte_ms = kernel_ms do
+  each_byte_ms = processor_ms do
     File.open('Audio/SE/read_noise.ogg', 'rb') { |file| file.stat.size.times { file.sysread(1) } }
   end
-  play_ms = kernel_ms { Audio.se_play('Audio/SE/read_noise', 0) }
+  play_ms = processor_ms { Audio.se_play('Audio/SE/read_noise', 0) }
   Audio.se_stop
   play = format('%.1f', play_ms)
   each_byte = format('%.1f', each_byte_ms)
   EngineTest.info('each_byte_ms', each_byte)
   EngineTest.info('play_ms', play)
   EngineTest.assert(play_ms < each_byte_ms / 2,
-                    "#{play} ms of kernel time, and #{each_byte} ms for one read for each byte")
+                    "#{play} ms of processor time, and #{each_byte} ms for one read for each byte")
 end
 
 EngineTest.finish
