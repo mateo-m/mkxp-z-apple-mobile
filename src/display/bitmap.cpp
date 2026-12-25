@@ -2945,10 +2945,11 @@ static Color averagePixels(const uint8_t *pixels, int width, const IntRect &bloc
 /* The pixels of the src-sized picture that pixel x, y of the dst-sized one shows */
 static IntRect blockAt(int x, int y, const Vec2i &dst, const Vec2i &src)
 {
-    const int left = x * src.x / dst.x;
-    const int top = y * src.y / dst.y;
-    return IntRect(left, top, std::max(1, (x + 1) * src.x / dst.x - left),
-                   std::max(1, (y + 1) * src.y / dst.y - top));
+    const auto scaled = [](int pos, int to, int from) { return (int)((int64_t)pos * to / from); };
+    const int left = scaled(x, src.x, dst.x);
+    const int top = scaled(y, src.y, dst.y);
+    return IntRect(left, top, std::max(1, scaled(x + 1, src.x, dst.x) - left),
+                   std::max(1, scaled(y + 1, src.y, dst.y) - top));
 }
 
 static void resizePixels(const uint8_t *src, const Vec2i &srcSize, uint8_t *dst, const Vec2i &dstSize)
@@ -3027,6 +3028,9 @@ void Bitmap::setPixel(int x, int y, const Color &color)
         return;
     }
     
+    if (x < 0 || y < 0 || x >= width() || y >= height())
+        return;
+
     if (hasHires()) {
         Debug() << "GAME BUG: Game is calling setPixel on low-res Bitmap; you may want to patch the game to improve graphics quality.";
 
@@ -3038,9 +3042,6 @@ void Bitmap::setPixel(int x, int y, const Color &color)
             }
         }
     }
-
-    if (x < 0 || y < 0 || x >= width() || y >= height())
-        return;
 
     uint8_t pixel[] =
     {

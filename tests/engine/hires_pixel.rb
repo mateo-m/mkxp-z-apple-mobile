@@ -21,7 +21,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('hires-pixel', 17)
+EngineTest.suite('hires-pixel', 18)
 
 SIZE = 32
 
@@ -221,6 +221,14 @@ EngineTest.test('set_pixel leaves no gap in the high-res copy') do
     hires = bitmap.hires
     clear = hires.raw_data.unpack('C*').each_slice(4).select { |pixel| pixel[3].zero? }
     EngineTest.assert_equal(0, clear.size, 'clear pixels')
+  end
+end
+
+# Fails only at a texture scale below 1, such as 0.5.
+EngineTest.test('set_pixel outside the bitmap changes nothing') do
+  EngineTest.bitmap(SIZE, SIZE) do |bitmap|
+    bitmap.set_pixel(-1, 0, RED)
+    EngineTest.assert_equal([0, 0, 0, 0], EngineTest.pixel(bitmap, [0, 0]), 'pixel 0, 0')
   end
 end
 
