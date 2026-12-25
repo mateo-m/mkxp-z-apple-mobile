@@ -123,12 +123,14 @@ def red_screen(&block)
   end
 end
 
-def saved_copy(bitmap)
+def saved_copy(bitmap, &block)
   path = 'hires_pixel_out.png'
   bitmap.to_file(path)
-  EngineTest.owning(Bitmap.new(path)) { |copy| yield copy }
-ensure
-  File.delete(path) if File.exist?(path)
+  begin
+    EngineTest.owning(Bitmap.new(path), &block)
+  ensure
+    File.delete(path)
+  end
 end
 
 EngineTest.test('raw_data reads what blt drew') do
