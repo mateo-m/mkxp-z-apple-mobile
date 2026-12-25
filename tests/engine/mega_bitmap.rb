@@ -43,7 +43,7 @@ CLEAR_PIXEL = [0, 0, 0, 0].freeze
 # test page-seam operations.
 Kind = Struct.new(:label, :width, :height, :paged)
 
-PAGE_LIMIT = [Bitmap.max_size, Bitmap.real_max_size].min
+PAGE_LIMIT = Bitmap.real_max_size
 
 KINDS = [
   Kind.new('small', 64, 32, false),
@@ -734,6 +734,26 @@ check_paged('bitmap past real_max_size renders without mega?') do
     EngineTest.assert_equal(false, bitmap.mega?, 'mega? past real_max_size')
     bitmap.fill_rect(0, tall_h - 32, 32, 32, GREEN)
     EngineTest.assert_pixel(bitmap, [16, tall_h - 16], GREEN_PIXEL, 'pixel past real_max_size')
+  end
+end
+
+# TileWrap in Pokemon Essentials 19 wraps a tileset only when it is
+# mega?, but moves every tile past max_size to its wrapped position.
+check_paged('a tile past the page limit draws through the Essentials tileset wrap') do
+  tile = Rect.new(0, PAGE_LIMIT + 32, 32, 32)
+  EngineTest.bitmap(256, PAGE_LIMIT + 64) do |tileset|
+    tileset.fill_rect(tile, GREEN)
+    EngineTest.assert_equal(false, tileset.mega?, 'mega? of the tileset')
+    max = (Bitmap.max_size / 1024) * 1024
+    source = if tile.y + tile.width < max
+               tile
+             else
+               Rect.new((tile.y / max) * 256, tile.y % max, 32, 32)
+             end
+    EngineTest.bitmap(32, 32) do |layer|
+      layer.blt(0, 0, tileset, source)
+      EngineTest.assert_pixel(layer, [16, 16], GREEN_PIXEL, 'ground tile')
+    end
   end
 end
 

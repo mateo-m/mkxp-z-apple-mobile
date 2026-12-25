@@ -189,11 +189,12 @@ public:
 
 	sigslot::signal<> modified;
 
+	/* A bitmap that is not isMega() must never be larger than this.
+	 * Pokemon Essentials reads tiles past this size from the place where
+	 * its tileset wrap puts them, but it wraps only a mega bitmap. */
 	static int maxSize();
-	/* The limit the GPU truly accepts. maxSize() can be raised above
-	 * this by the maxTextureSize config option, which exists so that
-	 * oversized work buffers can be allocated; a texture built at that
-	 * raised size draws as black. */
+	/* The largest bitmap that one GPU texture holds. A larger one is
+	 * split into pages. */
 	static int realMaxSize();
 
     void assumeRubyGC();
