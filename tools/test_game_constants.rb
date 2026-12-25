@@ -115,9 +115,13 @@ values.each_with_index do |code, index|
   assert_eq(run_section(index, code), IOS::NullStub, "a value on its own line stays a stub: #{code.inspect}")
 end
 
+later = 'begin; SjisScene; rescue NameError; :missing; end'
+$RGSS_SCRIPTS = [[0, "\x82\x65", '', later], [0, 'Scene', '', "class SjisScene\nend\n"]]
+assert_eq(run_section(0, later), :missing, 'a Shift JIS section name does not break the check of the running section')
+
 $RGSS_SCRIPTS = [[0, 'Other game', '', "class Unrelated\nend\n"],
                  [0, 'Idioma Selector', '', "class LanguageScene\nend\n"]]
 assert_eq(run_section(0, 'begin; LanguageScene; rescue NameError; :missing; end'), :missing,
           'a new script list is read again')
 
-test_passed('test_game_constants', 17)
+test_passed('test_game_constants', 18)

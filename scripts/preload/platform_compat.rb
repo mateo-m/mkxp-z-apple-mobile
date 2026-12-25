@@ -608,7 +608,7 @@ module IOS
   def self.running_section
     index = nil
     (caller << top_level_frame).each do |frame|
-      match = SECTION_FRAME_RE.match(frame)
+      match = SECTION_FRAME_RE.match(binary(frame))
       index = (match[1] || match[2] || match[3]).to_i if match
     end
     index
