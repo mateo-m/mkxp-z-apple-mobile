@@ -28,13 +28,23 @@ WINDOW = 41
 wall_start = Time.now
 clock_start = System.uptime
 updates = []
-while Time.now - wall_start < 2.0 || updates.size <= WINDOW * MULTIPLIER
+while Time.now - wall_start < 2.0 || updates.size <= (WINDOW + 1) * MULTIPLIER
+  before = Time.now
   Graphics.update
-  updates << Time.now
+  updates << [before, Time.now]
 end
-clock_rate = (System.uptime - clock_start) / (updates.last - wall_start)
-window = updates.last((WINDOW * MULTIPLIER) + 1)
-drawn_frame_rate = WINDOW / (window.last - window.first)
+clock_rate = (System.uptime - clock_start) / (updates.last.last - wall_start)
+
+# The engine shows a frame at some point inside an update, and a CI
+# runner can stop it for half a second before or after that point. So
+# the time from the first to the last frame of the average has a
+# shortest and a longest value. Under fast-forward, the last frame can
+# be in any of the last MULTIPLIER updates.
+first_updates, last_updates = [WINDOW * MULTIPLIER, 0].map do |back|
+  updates[updates.size - back - MULTIPLIER, MULTIPLIER]
+end
+shortest = last_updates.first.first - first_updates.last.last
+longest = last_updates.last.last - first_updates.first.first
 
 EngineTest.test('System.uptime runs at the fast-forward speed') do
   message = format('clock rate %<rate>.2f, expected %<expected>d',
@@ -44,9 +54,9 @@ end
 
 EngineTest.test('Graphics.average_frame_rate counts drawn frames in real time') do
   average = Graphics.average_frame_rate
-  message = format('average %<average>.1f, drawn %<drawn>.1f',
-                   :average => average, :drawn => drawn_frame_rate)
-  EngineTest.assert((average - drawn_frame_rate).abs < drawn_frame_rate * 0.15, message)
+  message = format('average %<average>.1f, drawn %<slowest>.1f to %<fastest>.1f',
+                   :average => average, :slowest => WINDOW / longest, :fastest => WINDOW / shortest)
+  EngineTest.assert(average.between?(WINDOW / longest * 0.95, WINDOW / shortest * 1.05), message)
 end
 
 EngineTest.finish

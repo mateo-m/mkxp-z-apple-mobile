@@ -146,7 +146,8 @@ static void after(double seconds, dispatch_block_t block) {
 //   hold N            keep the dialog open for N seconds
 //   pause-cancel D S  ask for a pause after D seconds, and cancel it
 //                     S seconds later, while the suite draws no frame
-//   key C S           hold the key with scancode C for S seconds
+//   key-down C        press the key with scancode C
+//   key-up C          release the key with scancode C
 //   fast-forward N    set the fast-forward multiplier to N, or back
 //                     to the launch value when N is 0
 //
@@ -155,10 +156,12 @@ static void answerGameDialog(const char *message, void *userdata) {
     (void)userdata;
     double first = 0, second = 0;
     int scancode = 0, multiplier = 0;
-    if (sscanf(message, "key %d %lf", &scancode, &first) == 2) {
-        mkxp_signalInfoDismissed();
+    if (sscanf(message, "key-down %d", &scancode) == 1) {
         mkxp_injectKeyEvent(scancode, 1);
-        after(first, ^{ mkxp_injectKeyEvent(scancode, 0); });
+        mkxp_signalInfoDismissed();
+    } else if (sscanf(message, "key-up %d", &scancode) == 1) {
+        mkxp_injectKeyEvent(scancode, 0);
+        mkxp_signalInfoDismissed();
     } else if (sscanf(message, "fast-forward %d", &multiplier) == 1) {
         if (multiplier == 0) {
             const char *launch = getenv("MKXP_TEST_FAST_FORWARD");
@@ -244,6 +247,19 @@ __attribute__((constructor)) static void engineTestHostInit(void) {
     // null backend mixes in real time with no audio device, so the
     // suites never call CoreAudio.
     setenv("ALSOFT_DRIVERS", "null", 0);
+
+    // By default, OpenAL Soft asks for the lowest real-time priority
+    // for its mixer thread. On Darwin that is 15, below the 31 of a
+    // normal thread. On a busy CI runner the mixer then got no
+    // processor time for seconds, and no track moved. 0 keeps the
+    // normal priority.
+    NSString *config = [NSTemporaryDirectory() stringByAppendingPathComponent:@"alsoft.conf"];
+    [@"[general]\nrt-prio = 0\n" writeToFile:config
+                                  atomically:YES
+                                    encoding:NSUTF8StringEncoding
+                                       error:nil];
+    setenv("ALSOFT_CONF", config.fileSystemRepresentation, 0);
+
     dispatch_async(dispatch_get_main_queue(), ^{
         engineTestHostStart();
     });
