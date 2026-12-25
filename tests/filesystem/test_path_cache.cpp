@@ -492,8 +492,6 @@ TEST(missing_file_with_other_spellings_of_a_folder)
     Volume quiet(60);
     Folders folders;
     folders.file("first/Graphics/Hero.png");
-    if (!stdfs::exists(folders.root / "first/graphics"))
-        return;
     FileSystem fs("test", true);
     folders.mount(fs);
     fs.createPathCache();
