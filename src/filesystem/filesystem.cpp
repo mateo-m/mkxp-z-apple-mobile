@@ -571,9 +571,12 @@ static void cacheEntry(CacheEnumData &data, const char *origdir,
 
 static void cacheFolder(CacheEnumData &data, const char *dir) {
   std::vector<std::string> names;
-  PHYSFS_enumerate(dir, listEnumCB, &names);
+  std::unordered_map<std::string, int> unsure;
+  /* After an error, `names` does not have the entries of the mounts that
+   * follow, and a count that includes them would be too low. */
+  if (PHYSFS_enumerate(dir, listEnumCB, &names))
+    unsure = countUnsureTypes(dir, names);
 
-  std::unordered_map<std::string, int> unsure = countUnsureTypes(dir, names);
   for (const std::string &name : names) {
     auto found = unsure.find(toLower(name));
     cacheEntry(data, dir, name.c_str(),

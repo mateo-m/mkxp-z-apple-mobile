@@ -266,6 +266,24 @@ TEST(path_cache_unreadable_folder)
         }
 }
 
+/* PhysFS stops at the unreadable folder and does not list the third mount. */
+TEST(path_cache_unreadable_folder_between_two_mounts)
+{
+    Folders folders;
+    folders.file("first/Data/Name/Inner.txt");
+    folders.file("second/Data/Other.txt");
+    folders.file("third/Data/Name");
+    stdfs::path locked = folders.root / "second/Data";
+    chmod(locked.c_str(), 0111);
+    {
+        FileSystem fs("test", true);
+        folders.mount(fs);
+        checkCache(fs);
+        CHECK_EQ(std::string("Data/Name/Inner.txt"), std::string(fs.desensitize("data/name/inner.txt")));
+    }
+    chmod(locked.c_str(), 0755);
+}
+
 TEST(path_cache_folder_with_a_mount_of_its_own)
 {
     Folders folders;
