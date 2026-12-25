@@ -7,6 +7,7 @@ The suites are split by what they need to run.
 | `cpp/` | Your machine, in about a second | A C++ compiler |
 | `midi/` | Your Mac, in about a second | The macosx dependencies |
 | `movie/` | Your Mac, in about a second | The macosx dependencies |
+| `filesystem/` | Your Mac, in about a second | The macosx dependencies |
 | `engine/` | Inside a running engine | A simulator and the dependencies |
 | `legacy-methods/` | Inside a running engine | The same, plus a Ruby on your machine |
 | `host/` | - | It is what runs `engine/` and `legacy-methods/` |
@@ -56,6 +57,18 @@ engine objects take the place of the rest. CI runs it in the
 
 ```sh
 tools/run-movie-tests.sh
+```
+
+## File lookup tests
+
+`filesystem/` covers the path cache in `src/filesystem/filesystem.cpp`.
+The cache has the same files as PhysFS for links, archives, accented
+names, unreadable folders, and two asset folders with the same names,
+and its type checks do not grow with the number of files. It links the
+static PhysFS of the macosx dependencies. CI does not run it.
+
+```sh
+tools/run-filesystem-tests.sh
 ```
 
 ## In-engine tests

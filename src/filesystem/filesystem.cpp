@@ -33,6 +33,9 @@
 
 #include <physfs.h>
 
+#include <dirent.h>
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <functional>
 #include <stack>
@@ -42,11 +45,17 @@
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
 
 #ifdef __APPLE__
 #include <iconv.h>
 #endif
+
+static bool isAscii(const std::string &str) {
+  return std::all_of(str.begin(), str.end(),
+                     [](unsigned char c) { return c < 0x80; });
+}
 
 /* A script spells "é" as one code point (NFC). A file that an Apple app
  * wrote can spell it as "e" and a combining accent (NFD). A name compare
@@ -65,7 +74,7 @@ struct NFCConverter {
 
   /* Converts in-place */
   void toNFC(char *inout) {
-    if (nfd2nfc == (iconv_t)-1)
+    if (nfd2nfc == (iconv_t)-1 || isAscii(inout))
       return;
 
     size_t srcSize = strlen(inout);
@@ -82,9 +91,7 @@ struct NFCConverter {
   }
 
   std::string toNFC(const std::string &name) {
-    if (nfd2nfc == (iconv_t)-1 ||
-        std::all_of(name.begin(), name.end(),
-                    [](unsigned char c) { return c < 0x80; }))
+    if (nfd2nfc == (iconv_t)-1 || isAscii(name))
       return name;
 
     /* NFC is at most three times as long as its source (UAX #15). */
@@ -415,6 +422,89 @@ void FileSystem::removePath(const char *path, bool reload) {
     if (reload) reloadPathCache();
 }
 
+static PHYSFS_EnumerateCallbackResult
+listEnumCB(void *d, const char *, const char *filename) {
+  static_cast<std::vector<std::string> *>(d)->push_back(filename);
+  return PHYSFS_ENUM_OK;
+}
+
+static std::string toLower(std::string str) {
+  strTolower(str);
+  return str;
+}
+
+/* PHYSFS_stat makes two system calls for each file on disk, and readdir
+ * gives the type of a file for free. The result counts, for each lower
+ * case name in `names`, the mounts that do not list it as a regular file
+ * on disk. At 0, PHYSFS_stat cannot find a folder. A name that is not in
+ * the result needs PHYSFS_stat too. `names` is what PhysFS lists in
+ * `dir`, with one entry for each mount that has the name. */
+static std::unordered_map<std::string, int>
+countUnsureTypes(const char *dir, const std::vector<std::string> &names) {
+  std::unordered_map<std::string, int> unsure;
+
+#ifdef DT_REG
+  /* PhysFS skips linked folders when links are not allowed, and opendir
+   * does not. */
+  bool comparable = PHYSFS_symbolicLinksPermitted();
+  std::vector<std::string> folders;
+
+  char **mounts = PHYSFS_getSearchPath();
+  for (char **mount = mounts; *mount; ++mount) {
+    const char *point = PHYSFS_getMountPoint(*mount);
+    if (strcmp(point, "/") != 0) {
+      if ((std::string(dir) + "/").compare(0, strlen(point), point) == 0)
+        comparable = false;
+      continue;
+    }
+
+    std::string path = std::string(*mount) + "/" + dir;
+    struct stat info;
+    if (lstat(path.c_str(), &info) != 0)
+      continue;
+    /* PhysFS does not list a linked folder, but PHYSFS_stat looks in it. */
+    if (S_ISLNK(info.st_mode))
+      comparable = false;
+    else if (S_ISDIR(info.st_mode))
+      folders.push_back(path);
+  }
+  PHYSFS_freeList(mounts);
+
+  if (!comparable || folders.empty())
+    return unsure;
+
+  for (const std::string &name : names)
+    ++unsure[toLower(name)];
+
+  bool allFiles = true, allAscii = true;
+  for (const std::string &folder : folders) {
+    DIR *listing = opendir(folder.c_str());
+    if (!listing)
+      continue;
+    while (struct dirent *entry = readdir(listing)) {
+      if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+        continue;
+      allAscii = allAscii && isAscii(entry->d_name);
+      if (entry->d_type != DT_REG) {
+        allFiles = false;
+        continue;
+      }
+      auto found = unsure.find(toLower(entry->d_name));
+      if (found != unsure.end())
+        --found->second;
+    }
+    closedir(listing);
+  }
+
+  /* A volume that ignores case finds the folder "É" of one mount for the
+   * file "é" of another, and toLower only folds ASCII. */
+  if (folders.size() > 1 && !allFiles && !allAscii)
+    unsure.clear();
+#endif
+
+  return unsure;
+}
+
 struct CacheEnumData {
   FileSystemPrivate *p;
   std::stack<std::vector<std::string> *> fileLists;
@@ -423,12 +513,13 @@ struct CacheEnumData {
   CacheEnumData(FileSystemPrivate *p) : p(p) {}
 };
 
-static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
-                                                  const char *fname) {
+static void cacheFolder(CacheEnumData &data, const char *dir);
+
+static void cacheEntry(CacheEnumData &data, const char *origdir,
+                       const char *fname, bool isFile) {
   if (shState && shState->rtData().rqTerm)
     throw Exception(Exception::MKXPError, "Game close requested. Aborting path cache enumeration.");
 
-  CacheEnumData &data = *static_cast<CacheEnumData *>(d);
   char fullPath[512];
   char originalPath[512];
 
@@ -447,7 +538,10 @@ static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
   strTolower(lowerCase);
 
   PHYSFS_Stat stat;
-  PHYSFS_stat(originalPath, &stat);
+  if (isFile)
+    stat.filetype = PHYSFS_FILETYPE_REGULAR;
+  else
+    PHYSFS_stat(originalPath, &stat);
 
   if (stat.filetype == PHYSFS_FILETYPE_DIRECTORY) {
     /* Create a new list for this directory */
@@ -455,7 +549,7 @@ static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
 
     /* Iterate over its contents */
     data.fileLists.push(&list);
-    PHYSFS_enumerate(originalPath, cacheEnumCB, d);
+    cacheFolder(data, originalPath);
     data.fileLists.pop();
   } else {
     /* Get the file list for the directory we're currently
@@ -473,8 +567,21 @@ static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
     /* Add the lower -> mixed mapping of the file's full path */
     data.p->pathCache.insert(lowerCase, originalPath);
   }
+}
 
-  return PHYSFS_ENUM_OK;
+static void cacheFolder(CacheEnumData &data, const char *dir) {
+  std::vector<std::string> names;
+  std::unordered_map<std::string, int> unsure;
+  /* After an error, `names` does not have the entries of the mounts that
+   * follow, and a count that includes them would be too low. */
+  if (PHYSFS_enumerate(dir, listEnumCB, &names))
+    unsure = countUnsureTypes(dir, names);
+
+  for (const std::string &name : names) {
+    auto found = unsure.find(toLower(name));
+    cacheEntry(data, dir, name.c_str(),
+               found != unsure.end() && found->second == 0);
+  }
 }
 
 void FileSystem::createPathCache() {
@@ -482,7 +589,7 @@ void FileSystem::createPathCache() {
 
   CacheEnumData data(p);
   data.fileLists.push(&p->fileLists[""]);
-  PHYSFS_enumerate("", cacheEnumCB, &data);
+  cacheFolder(data, "");
 
   p->havePathCache = true;
 
@@ -748,12 +855,6 @@ static void openReadInOrder(OpenReadEnumData &data, const char *dir,
 
   for (size_t i = 0; i < names.size() && !data.stopSearching; ++i)
     openReadEnumCB(data, dir, names[i].second, names[i].first.c_str());
-}
-
-static PHYSFS_EnumerateCallbackResult
-listEnumCB(void *d, const char *, const char *filename) {
-  static_cast<std::vector<std::string> *>(d)->push_back(filename);
-  return PHYSFS_ENUM_OK;
 }
 
 /* PhysFS finds archive entries, and files on an iOS device, only by
