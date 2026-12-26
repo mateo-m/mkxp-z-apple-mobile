@@ -1703,16 +1703,17 @@ module Win32API_Impl
       rows = bitmap && rows_at(bitmap, offset - PIXELS, data.bytesize)
       return 0 unless rows
 
-      raw = bitmap.raw_data
       start, size, skip = rows.values_at(:start, :size, :skip)
       row_bytes = bitmap.width * 4
       data = data[0, size - skip]
-      if data.bytesize < size
+      if data.bytesize < bitmap.height * row_bytes
+        raw = bitmap.raw_data
         part = swap_layout(raw[start, size], row_bytes)
         part[skip, data.bytesize] = data
-        data = part
+        raw[start, size] = swap_layout(part, row_bytes)
+      else
+        raw = swap_layout(data, row_bytes)
       end
-      raw[start, size] = swap_layout(data, row_bytes)
       bitmap.raw_data = raw
       1
     end
