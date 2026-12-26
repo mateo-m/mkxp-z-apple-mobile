@@ -300,10 +300,10 @@ end
 # buffer of a bitmap.
 #
 # That layout only exists in the Windows RGSS DLLs. Our engine keeps
-# pixels in a GPU texture, so there is no such buffer. `RtlMoveMemory`
-# is a no-op stub here (win32_wrap.rb), so the script silently reads
-# zero bytes. Every export writes a fully transparent image, and the
-# Win32 `snap_to_bitmap` returns an empty bitmap.
+# pixels in a GPU texture. `RtlMoveMemory` knows the address of a bitmap
+# (BitmapMemory in win32_wrap.rb), but `get_data_ptr` makes a String that
+# points at the pixels, and the Win32 `snap_to_bitmap` copies the window.
+# Without this file, those give empty images.
 #
 # Games that build sprites at run time break in a way that is hard to
 # read: no error, no crash, only invisible graphics. Pokemon Empyrean
@@ -333,34 +333,13 @@ if defined?(Bitmap) &&
    Bitmap.method_defined?(:last_row_address)
 
   class Bitmap
-    # Windows keeps bitmap pixels as BGRA with the bottom row first.
-    # Our engine returns RGBA with the top row first. Convert both
-    # ways so scripts see the layout they were written against.
-    def __mkxp_swap_layout(data, row_bytes)
-      rows = []
-      y = (data.size / row_bytes) - 1
-      while y >= 0
-        rows << data[y * row_bytes, row_bytes]
-        y -= 1
-      end
-      out = rows.join
-      i = 0
-      len = out.size
-      while i < len
-        out[i, 3] = out[i, 3].reverse
-        i += 4
-      end
-      out
-    end
-    private :__mkxp_swap_layout
-
     # rubocop:disable Naming/AccessorMethodName -- names come from the Zeus81 API
     def get_data
-      __mkxp_swap_layout(raw_data, width * 4)
+      Win32API_Impl::BitmapMemory.swap_layout(raw_data, width * 4)
     end
 
     def set_data(data)
-      self.raw_data = __mkxp_swap_layout(data, width * 4)
+      self.raw_data = Win32API_Impl::BitmapMemory.swap_layout(data, width * 4)
       data
     end
 
