@@ -100,17 +100,7 @@ bool packed_tilemap_is_sane(int tilemap_xsize, const char *caller) {
 
 // Unwrap a Ruby Bitmap VALUE into a writable CPU-side SDL_Surface*.
 // Returns nullptr on nil / Fixnum / disposed / non-Bitmap inputs so
-// callers can early-return. Forces lazy GPU->CPU sync via `getPixel`.
-//
-// mkxp-z has TWO CPU-side surface paths:
-//   1. Regular Bitmap  - `p->surface` is the shadow, allocated on
-//      first `getPixel` call, backed by a GL texture (up to the
-//      max texture size).
-//   2. "Mega surface" Bitmap - when the bitmap is larger than the
-//      GL max texture size (Insurgence's @textureset lands here
-//      for big maps: 160 x (tileCount*32) easily exceeds 4096px
-//      tall). These live entirely on the CPU in `p->megaSurface`;
-//      `p->surface` stays null.
+// callers can early-return.
 //
 // Insurgence's Ruby code passes `0` (Fixnum) as a placeholder in
 // some Array slots (see `auto_tilesets.push(0)` in
@@ -121,16 +111,7 @@ SDL_Surface *bitmap_surface(VALUE v) {
     if (!RB_TYPE_P(v, T_DATA)) return nullptr;
     Bitmap *b = getPrivateDataNoRaise<Bitmap>(v);
     if (!b || b->isDisposed()) return nullptr;
-    // Check for the mega-surface path first so we don't trigger a
-    // full-bitmap GL read-back on a gigantic texture just to find
-    // out `p->surface` is null.
-    if (SDL_Surface *mega = b->megaSurface()) {
-        return mega;
-    }
-    // Regular path: trigger lazy allocation of the shadow surface
-    // + GL->CPU sync on first access.
-    b->getPixel(0, 0);
-    return b->surface();
+    return b->loadSurface();
 }
 
 // Push the Bitmap's shadow surface back to the GPU texture. Uses
@@ -152,9 +133,7 @@ void commit_bitmap(VALUE v) {
     if (!RB_TYPE_P(v, T_DATA)) return;
     Bitmap *b = getPrivateDataNoRaise<Bitmap>(v);
     if (!b || b->isDisposed()) return;
-    SDL_Surface *surf = b->surface();
-    if (!surf) return;
-    b->uploadCPURect(0, 0, surf->w, surf->h);
+    b->uploadCPURect(0, 0, b->width(), b->height());
 }
 
 // Unwrap a Ruby Table into a raw int16_t* + dims. The Table stores
