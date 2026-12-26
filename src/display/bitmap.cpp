@@ -610,6 +610,24 @@ struct BitmapOpenHandler : FileSystem::OpenHandler
     BitmapOpenHandler()
     : surface(0), gif(0), gif_data(0), gif_data_size(0)
     {}
+
+    ~BitmapOpenHandler()
+    {
+        closeGif();
+    }
+
+    void closeGif()
+    {
+        if (gif) {
+            gif_finalise(gif);
+            delete gif;
+        }
+        delete[] gif_data;
+        /* Null both so a later tryRead call on the next
+         * candidate file does not see stale pointers. */
+        gif = 0;
+        gif_data = 0;
+    }
     
     bool tryRead(SDL_RWops &ops, const char *ext)
     {
@@ -642,13 +660,7 @@ struct BitmapOpenHandler : FileSystem::OpenHandler
             do {
                 status = gif_initialise(gif, gif_data_size, gif_data);
                 if (status != GIF_OK && status != GIF_WORKING) {
-                    gif_finalise(gif);
-                    delete gif;
-                    delete[] gif_data;
-                    /* Null both so a later tryRead call on the next
-                     * candidate file does not see stale pointers. */
-                    gif = 0;
-                    gif_data = 0;
+                    closeGif();
                     error = "Failed to initialize GIF (Error " + std::to_string(status) + ")";
                     return false;
                 }
@@ -658,12 +670,18 @@ struct BitmapOpenHandler : FileSystem::OpenHandler
             status = gif_decode_frame(gif, 0);
             if (status != GIF_OK && status != GIF_WORKING) {
                 error = "Failed to decode first GIF frame. (Error " + std::to_string(status) + ")";
-                gif_finalise(gif);
-                delete gif;
-                delete[] gif_data;
-                gif = 0;
-                gif_data = 0;
+                closeGif();
                 return false;
+            }
+
+            if (gif->frame_count == 1) {
+                const int w = gif->width;
+                const int h = gif->height;
+                SDL_Surface *frame = SDL_CreateRGBSurfaceWithFormatFrom(
+                    gif->frame_image, w, h, 32, w * 4, SDL_PIXELFORMAT_ABGR8888);
+                surface = SDL_DuplicateSurface(frame);
+                SDL_FreeSurface(frame);
+                closeGif();
             }
         } else {
             surface = IMG_LoadTyped_RW(&ops, 1, ext);
@@ -711,7 +729,7 @@ Bitmap::Bitmap(const char *filename)
     
     if (handler.gif) {
         const int gifMax = effectivePageLimit();
-        if (handler.gif->width >= (uint32_t)gifMax || handler.gif->height > (uint32_t)gifMax)
+        if (handler.gif->width > (uint32_t)gifMax || handler.gif->height > (uint32_t)gifMax)
         {
             if (hiresBitmap)
                 delete hiresBitmap;
@@ -722,40 +740,6 @@ Bitmap::Bitmap(const char *filename)
         p = new BitmapPrivate(this);
         
         p->selfHires = hiresBitmap;
-        
-        if (handler.gif->frame_count == 1) {
-            TEXFBO texfbo;
-            try {
-                texfbo = shState->texPool().request(handler.gif->width, handler.gif->height);
-            }
-            catch (const Exception &e)
-            {
-                gif_finalise(handler.gif);
-                delete handler.gif;
-                delete handler.gif_data;
-                
-                delete p;
-                if (hiresBitmap)
-                    delete hiresBitmap;
-                
-                throw e;
-            }
-            
-            TEX::bind(texfbo.tex);
-            TEX::uploadImage(handler.gif->width, handler.gif->height, handler.gif->frame_image, GL_RGBA);
-            gif_finalise(handler.gif);
-            delete handler.gif;
-            delete handler.gif_data;
-            
-            p->gl = texfbo;
-            if (p->selfHires != nullptr) {
-                p->selfHires->setLores(this);
-                if (!p->selfHires->isPaged())
-                    p->gl.selfHires = &p->selfHires->getGLTypes();
-            }
-            p->addTaintedArea(rect());
-            return;
-        }
         
         p->animation.enabled = true;
         p->animation.width = handler.gif->width;
@@ -779,10 +763,6 @@ Bitmap::Bitmap(const char *filename)
                 if (status != GIF_OK && status != GIF_WORKING) {
                     releaseResources();
                     
-                    gif_finalise(handler.gif);
-                    delete handler.gif;
-                    delete handler.gif_data;
-                    
                     throw Exception(Exception::MKXPError, "Failed to decode GIF frame %i out of %i (Status %i)",
                                     i + 1, fcount_partial, status);
                 }
@@ -796,10 +776,6 @@ Bitmap::Bitmap(const char *filename)
             {
                 releaseResources();
                 
-                gif_finalise(handler.gif);
-                delete handler.gif;
-                delete handler.gif_data;
-                
                 throw e;
             }
             
@@ -807,10 +783,6 @@ Bitmap::Bitmap(const char *filename)
             TEX::uploadImage(p->animation.width, p->animation.height, handler.gif->frame_image, GL_RGBA);
             p->animation.frames.push_back(texfbo);
         }
-        
-        gif_finalise(handler.gif);
-        delete handler.gif;
-        delete handler.gif_data;
         if (p->selfHires != nullptr)
             p->selfHires->setLores(this);
         p->addTaintedArea(rect());

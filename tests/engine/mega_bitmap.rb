@@ -757,6 +757,40 @@ check_paged('a tile past the page limit draws through the Essentials tileset wra
   end
 end
 
+# The files in Graphics/Gif fit the limit of 2048 in mkxp.json.
+def gif_copy(name)
+  EngineTest.owning(Bitmap.new("Graphics/Gif/#{name}")) do |gif|
+    EngineTest.bitmap(gif.width, gif.height) do |copy|
+      copy.blt(0, 0, gif, gif.rect)
+      yield gif, copy
+    end
+  end
+end
+
+check_paged('a still GIF past the page limit loads') do
+  gif_copy('still_past_limit.gif') do |gif, copy|
+    EngineTest.assert_equal([8, 2112], [gif.width, gif.height], 'size')
+    EngineTest.assert_pixel(copy, [4, 2047], RED_PIXEL, 'last row of the first page')
+    EngineTest.assert_pixel(copy, [4, 2048], BLUE_PIXEL, 'first row of the second page')
+    EngineTest.assert_equal(0, EngineTest.pixel(copy, [0, 2048])[3], 'alpha of the clear column')
+  end
+end
+
+check_paged('a still GIF as wide as the page limit loads') do
+  gif_copy('still_at_limit.gif') do |gif, copy|
+    EngineTest.assert_equal([2048, 8], [gif.width, gif.height], 'size')
+    EngineTest.assert_pixel(copy, [2046, 4], RED_PIXEL, 'pixel 2046')
+    EngineTest.assert_pixel(copy, [2047, 4], BLUE_PIXEL, 'last pixel')
+  end
+end
+
+check_paged('an animated GIF as wide as the page limit loads') do
+  gif_copy('animated_at_limit.gif') do |gif, copy|
+    EngineTest.assert_equal([2048, 2], [gif.width, gif.frame_count], 'width and frames')
+    EngineTest.assert_pixel(copy, [2047, 4], RED_PIXEL, 'last pixel')
+  end
+end
+
 EngineTest.suite('mega-bitmap', (KINDS.size * CASES.size) + PAGED_CASES.size)
 EngineTest.pending_allowed = false
 
