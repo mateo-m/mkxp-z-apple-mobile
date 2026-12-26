@@ -235,22 +235,16 @@ def common_keystate(vkey)
   pressed ? 1 : 0
 end
 
-def memcpy_string(dst, src)
-  i = 0
-  src.each_byte do |b|
-    # On Ruby 1.9 and later, dst[i] = b replaces the i-th character,
-    # not the i-th byte.
-    if defined?(Encoding) && i < dst.bytesize
-      dst.setbyte(i, b)
-    else
-      dst[i] = b
-    end
-    i += 1
-  end
-end
-
 # On Ruby 1.9 and later, String#[] counts characters, and Win32 counts
 # bytes.
+def memcpy_string(dst, src)
+  encoding = dst.encoding if dst.respond_to?(:encoding)
+  dst.force_encoding('ASCII-8BIT') if encoding
+  data = binary_copy(src)[0, dst.bytesize]
+  dst[0, data.bytesize] = data
+  dst.force_encoding(encoding) if encoding
+end
+
 def binary_copy(str)
   copy = str.to_s.dup
   copy.force_encoding('ASCII-8BIT') if copy.respond_to?(:force_encoding)
@@ -663,7 +657,8 @@ module Win32API_Impl
     # them. Pokemon fan games with their own Winsock layer read the
     # `hostent` from gethostbyname this way, so resolve our synthetic
     # pointers here. A String source is copied directly, which is the
-    # struct-to-buffer direction the same scripts use.
+    # struct-to-buffer direction the same scripts use. BitmapMemory has
+    # the addresses of bitmap pixels.
     #
     # Anything else leaves the buffer as the caller prepared it,
     # which matches what every caller got before this existed.
@@ -672,16 +667,18 @@ module Win32API_Impl
         destination = args[0]
         source = args[1]
         length = args[2].to_i
-        return 0 unless destination.is_a?(String) && length > 0
+        return 0 unless length > 0
 
         data = if source.is_a?(String)
                  binary_copy(source)[0, length]
                else
-                 Win32API_Impl::FakeHeap.read(source, length)
+                 Win32API_Impl::FakeHeap.read(source, length) ||
+                   Win32API_Impl::BitmapMemory.read(source, length)
                end
         return 0 if data.nil?
+        return Win32API_Impl::BitmapMemory.write(destination, data) unless destination.is_a?(String)
 
-        memcpy_string(destination, data[0, destination.bytesize].to_s)
+        memcpy_string(destination, data)
         1
       end
     end
@@ -1658,6 +1655,140 @@ module Win32API_Impl
 
     def self.block(address)
       @blocks[address]
+    end
+  end
+
+  # The pixels of bitmaps, at the addresses that the RGSS DLLs use.
+  #
+  # RPG Maker cannot put a Bitmap in a save, so many games ship a script
+  # that copies its pixels with RtlMoveMemory. The script follows three
+  # pointers from the Ruby object to the pixels:
+  #
+  #   a = [object_id * 2 + 16], b = [a + 8], pixels = [b + 16]
+  #
+  # Each bitmap gets a block of addresses when a script reads its first
+  # pointer, and keeps it until it is gone. Here a and b are both the start
+  # of the block.
+  module BitmapMemory
+    # Below FakeHeap, and positive in the signed 32 bits that a script
+    # can unpack.
+    BASE = 0x1000_0000
+    LIMIT = 0x7F00_0000
+    PIXELS = 0x100
+
+    Block = Struct.new(:object_id_of_bitmap, :start, :bytes) unless const_defined?(:Block)
+
+    # In the order of their addresses.
+    @blocks ||= []
+
+    def self.read(address, length)
+      return nil unless address.is_a?(Integer)
+
+      bitmap, block, offset = locate(address)
+      return first_pointer(address, length) unless bitmap
+      return [block].pack('L')[0, length] if offset == 8
+      return [block + PIXELS].pack('L')[0, length] if offset == 16
+
+      rows = rows_at(bitmap, offset - PIXELS, length)
+      return nil unless rows
+
+      swap_layout(bitmap.raw_data[rows[:start], rows[:size]], bitmap.width * 4)[rows[:skip], length]
+    end
+
+    # Returns the result of RtlMoveMemory.
+    def self.write(address, data)
+      return 0 unless address.is_a?(Integer)
+
+      bitmap, _block, offset = locate(address)
+      rows = bitmap && rows_at(bitmap, offset - PIXELS, data.bytesize)
+      return 0 unless rows
+
+      start, size, skip = rows.values_at(:start, :size, :skip)
+      row_bytes = bitmap.width * 4
+      data = data[0, size - skip]
+      if data.bytesize < bitmap.height * row_bytes
+        raw = bitmap.raw_data
+        part = swap_layout(raw[start, size], row_bytes)
+        part[skip, data.bytesize] = data
+        raw[start, size] = swap_layout(part, row_bytes)
+      else
+        raw = swap_layout(data, row_bytes)
+      end
+      bitmap.raw_data = raw
+      1
+    end
+
+    # Windows keeps pixels as BGRA with the bottom row first. Our engine
+    # has RGBA with the top row first. This converts both ways.
+    def self.swap_layout(data, row_bytes)
+      rows = []
+      y = (data.size / row_bytes) - 1
+      while y >= 0
+        rows << data[y * row_bytes, row_bytes]
+        y -= 1
+      end
+      out = rows.join
+      i = 0
+      len = out.size
+      while i < len
+        out[i, 3] = out[i, 3].reverse
+        i += 4
+      end
+      out
+    end
+
+    def self.first_pointer(address, length)
+      object_id, odd = (address - 16).divmod(2)
+      bitmap = bitmap_of(object_id) if odd.zero?
+      return nil unless bitmap
+
+      # Ruby 1.8 and 1.9 give the object_id of a dead bitmap to a new one.
+      size = PIXELS + (bitmap.width * bitmap.height * 4)
+      block = @blocks.find { |b| b.object_id_of_bitmap == object_id && b.bytes == size }
+      block ||= add_block(object_id, size)
+      [block.start].pack('L')[0, length] if block
+    end
+
+    def self.add_block(object_id, size)
+      @blocks.reject! { |b| b.object_id_of_bitmap == object_id || !bitmap_of(b.object_id_of_bitmap) }
+      start = BASE
+      index = @blocks.index do |b|
+        fits = start + size <= b.start
+        start = b.start + b.bytes unless fits
+        fits
+      end
+      return nil if start + size > LIMIT
+
+      block = Block.new(object_id, start, size)
+      @blocks.insert(index || @blocks.size, block)
+      block
+    end
+
+    def self.locate(address)
+      block = @blocks.find { |b| address >= b.start && address < b.start + b.bytes }
+      [bitmap_of(block.object_id_of_bitmap), block.start, address - block.start] if block
+    end
+
+    # A script can hold the address of a bitmap that is gone.
+    def self.bitmap_of(object_id)
+      object = ObjectSpace._id2ref(object_id)
+      object if ::Bitmap === object && !object.disposed? # rubocop:disable Style/CaseEquality -- a BasicObject has no is_a?.
+    rescue RangeError
+      nil
+    end
+
+    # The rows of raw_data that hold the bytes at a Windows offset, so
+    # that a script which copies row by row does not convert the whole
+    # bitmap each time.
+    def self.rows_at(bitmap, offset, length)
+      row_bytes = bitmap.width * 4
+      first = offset / row_bytes
+      last = [(offset + length - 1) / row_bytes, bitmap.height - 1].min
+      return nil if offset < 0 || last < first
+
+      { :start => (bitmap.height - 1 - last) * row_bytes,
+        :size => (last - first + 1) * row_bytes,
+        :skip => offset - (first * row_bytes) }
     end
   end
 

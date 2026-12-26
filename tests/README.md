@@ -105,6 +105,7 @@ game, which is the only way to reach the drawing code.
 | `system_launch.rb` | `System.launch` opens an http or https link and the game goes on, it returns for a link that is not UTF-8, and it raises for a program name. The step checks that Safari opens. It runs in its own launch, because the link sends the app to the background. |
 | `rgss_ruby_version.rb` | Ruby 1.8 and 1.9 report `RUBY_VERSION` 1.8.1 and 1.9.2, as RPG Maker XP, VX, and VX Ace do. |
 | `win32_wrap_encoding.rb` | Text conversion and INI files in the Win32API stand-ins, on each bundled interpreter. |
+| `dl_memory.rb` | The addresses of `DL.malloc` and of bitmaps work in the Win32API stand-ins, so a save that holds a screenshot keeps its pixels, on each bundled interpreter. |
 | `full_screen_resizer.rb` | The full-screen option of Pokemon Essentials gets a screen the size of the game from the Win32API stand-ins, on each bundled interpreter. |
 | `run_suites.rb` | Runs several suites in one launch. |
 
