@@ -15,7 +15,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('dl-memory', 14)
+EngineTest.suite('dl-memory', 16)
 
 EngineTest.load_preloads(%w[windows_fs platform_compat win32_wrap])
 
@@ -167,6 +167,30 @@ EngineTest.test('the address of a disposed bitmap leaves the buffer as it is') d
   data = 'keep' * 1
   EngineTest.assert_equal(0, Bitmap::RtlMoveMemory_pi.call(data, address, 4), 'result')
   EngineTest.assert_equal('keep', data, 'buffer')
+end
+
+EngineTest.test('100 live bitmaps each keep their own address') do
+  bitmaps = (0...100).map { |i| Bitmap.new(i + 1, 1) }
+  addresses = bitmaps.map(&:address)
+  EngineTest.assert_equal(100, addresses.uniq.size, 'different addresses')
+  EngineTest.assert_equal(addresses, bitmaps.map(&:address), 'addresses read again')
+end
+
+# 64 MB of pixels.
+EngineTest.test('RtlMoveMemory reaches the last pixel of a 4096 x 4096 bitmap') do
+  bitmap = Bitmap.new(4096, 4096)
+  neighbour = small_bitmap
+  before = neighbour.raw_data
+  last = bitmap.address + (4096 * 4096 * 4) - 4
+  neighbour.address
+  Bitmap::RtlMoveMemory_ip.call(last, [30, 20, 10, 255].pack('C*'), 4)
+  data = "\0" * 4
+  Bitmap::RtlMoveMemory_pi.call(data, last, 4)
+  EngineTest.assert_equal([30, 20, 10, 255], data.unpack('C*'), 'bytes read back')
+  color = bitmap.get_pixel(4095, 0)
+  EngineTest.assert_equal([10, 20, 30], [color.red, color.green, color.blue].map(&:to_i), 'pixel')
+  EngineTest.assert_equal(before.unpack('C*'), neighbour.raw_data.unpack('C*'), 'other bitmap')
+  bitmap.dispose
 end
 
 EngineTest.test('100 live bitmaps each keep their own pixels in a save') do

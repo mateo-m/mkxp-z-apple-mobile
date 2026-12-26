@@ -1667,19 +1667,19 @@ module Win32API_Impl
   #   a = [object_id * 2 + 16], b = [a + 8], pixels = [b + 16]
   #
   # Each bitmap gets a block of addresses when a script reads its first
-  # pointer. Here a and b are both the start of the block. Scripts follow
-  # the pointers again for each copy, so the oldest block can go to a new
-  # bitmap when all of them are in use.
+  # pointer, and keeps it until it is gone. Here a and b are both the start
+  # of the block.
   module BitmapMemory
     # Below FakeHeap, and positive in the signed 32 bits that a script
-    # can unpack. A block holds the pixels of a 2048 x 4000 bitmap.
+    # can unpack.
     BASE = 0x1000_0000
-    STRIDE = 0x200_0000
-    BLOCKS = 55
+    LIMIT = 0x7F00_0000
     PIXELS = 0x100
 
-    @object_ids ||= []
-    @next_block ||= 0
+    Block = Struct.new(:object_id_of_bitmap, :start, :bytes) unless const_defined?(:Block)
+
+    # In the order of their addresses.
+    @blocks ||= []
 
     def self.read(address, length)
       return nil unless address.is_a?(Integer)
@@ -1738,22 +1738,34 @@ module Win32API_Impl
 
     def self.first_pointer(address, length)
       object_id, odd = (address - 16).divmod(2)
-      return nil if odd == 1 || !bitmap_of(object_id)
+      bitmap = bitmap_of(object_id) if odd.zero?
+      return nil unless bitmap
 
-      index = @object_ids.index(object_id)
-      unless index
-        index = @next_block
-        @next_block = (index + 1) % BLOCKS
-        @object_ids[index] = object_id
+      # Ruby 1.8 and 1.9 give the object_id of a dead bitmap to a new one.
+      size = PIXELS + (bitmap.width * bitmap.height * 4)
+      block = @blocks.find { |b| b.object_id_of_bitmap == object_id && b.bytes == size }
+      block ||= add_block(object_id, size)
+      [block.start].pack('L')[0, length] if block
+    end
+
+    def self.add_block(object_id, size)
+      @blocks.reject! { |b| b.object_id_of_bitmap == object_id || !bitmap_of(b.object_id_of_bitmap) }
+      start = BASE
+      index = @blocks.index do |b|
+        fits = start + size <= b.start
+        start = b.start + b.bytes unless fits
+        fits
       end
-      [BASE + (index * STRIDE)].pack('L')[0, length]
+      return nil if start + size > LIMIT
+
+      block = Block.new(object_id, start, size)
+      @blocks.insert(index || @blocks.size, block)
+      block
     end
 
     def self.locate(address)
-      index, offset = (address - BASE).divmod(STRIDE)
-      return nil if index < 0 || !@object_ids[index]
-
-      [bitmap_of(@object_ids[index]), BASE + (index * STRIDE), offset]
+      block = @blocks.find { |b| address >= b.start && address < b.start + b.bytes }
+      [bitmap_of(block.object_id_of_bitmap), block.start, address - block.start] if block
     end
 
     # A script can hold the address of a bitmap that is gone.
