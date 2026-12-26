@@ -3,7 +3,8 @@
 
 # Hime's full keyboard script (LonaRPG) keeps the key states in
 # `DL::CPtr.new(DL.malloc(256), 256)` and passes `ptr.to_i` to
-# GetKeyboardState.
+# GetKeyboardState. RtlMoveMemory reads that memory, and the pixels of
+# bitmaps.
 #
 #   tools/run-engine-tests.sh --suite dl_memory.rb --ruby 19
 #
@@ -14,7 +15,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('dl-memory', 8)
+EngineTest.suite('dl-memory', 14)
 
 EngineTest.load_preloads(%w[windows_fs platform_compat win32_wrap])
 
@@ -76,6 +77,106 @@ EngineTest.test('RtlMoveMemory writes one byte into a UTF-8 character') do
   buffer.force_encoding('UTF-8') if buffer.respond_to?(:force_encoding)
   Win32API.new('kernel32.dll', 'RtlMoveMemory', 'PII', 'V').call(buffer, address, 1)
   EngineTest.assert_equal([0x68, 0xA9], buffer.unpack('C*'), 'bytes')
+end
+
+# The script that many RPG Maker XP and VX games ship to keep a
+# screenshot in each save (快速存储Bitmap的Marshal). Changed-special has it.
+# A bitmap keeps its font in an instance variable, and Marshal writes those
+# too.
+class Font
+  def marshal_dump; end
+
+  def marshal_load(_data); end
+end
+
+class Bitmap
+  RtlMoveMemory_pi = Win32API.new('kernel32', 'RtlMoveMemory', 'pii', 'i')
+  RtlMoveMemory_ip = Win32API.new('kernel32', 'RtlMoveMemory', 'ipi', 'i')
+
+  def _dump(_limit)
+    data = 'rgba' * width * height
+    RtlMoveMemory_pi.call(data, address, data.length)
+    [width, height, Zlib::Deflate.deflate(data)].pack('LLa*')
+  end
+
+  def self._load(str)
+    w, h, zdata = str.unpack('LLa*')
+    b = new(w, h)
+    RtlMoveMemory_ip.call(b.address, Zlib::Inflate.inflate(zdata), w * h * 4)
+    b
+  end
+
+  def address
+    buffer = 'rgba' * 1
+    ad = (object_id * 2) + 16
+    RtlMoveMemory_pi.call(buffer, ad, 4)
+    ad = buffer.unpack('L')[0] + 8
+    RtlMoveMemory_pi.call(buffer, ad, 4)
+    ad = buffer.unpack('L')[0] + 16
+    RtlMoveMemory_pi.call(buffer, ad, 4)
+    buffer.unpack('L')[0]
+  end
+end
+
+# 2 x 2 pixels, no two bytes the same.
+def small_bitmap
+  bitmap = Bitmap.new(2, 2)
+  bitmap.raw_data = (1..16).to_a.pack('C*')
+  bitmap
+end
+
+EngineTest.test('a bitmap in a save keeps its pixels') do
+  bitmap = small_bitmap
+  copy = Marshal.load(Marshal.dump(bitmap))
+  EngineTest.assert_equal([2, 2], [copy.width, copy.height], 'size')
+  EngineTest.assert_equal(bitmap.raw_data.unpack('C*'), copy.raw_data.unpack('C*'), 'pixels')
+end
+
+# So that a save from Windows shows its picture here, and the reverse.
+EngineTest.test('the address of a bitmap gives BGRA pixels, bottom row first') do
+  bitmap = small_bitmap
+  data = "\0" * 16
+  Bitmap::RtlMoveMemory_pi.call(data, bitmap.address, 16)
+  EngineTest.assert_equal([11, 10, 9, 12, 15, 14, 13, 16, 3, 2, 1, 4, 7, 6, 5, 8], data.unpack('C*'), 'bytes')
+end
+
+EngineTest.test('RtlMoveMemory reads and writes a part of a bitmap') do
+  bitmap = small_bitmap
+  data = "\0" * 6
+  Bitmap::RtlMoveMemory_pi.call(data, bitmap.address + 6, 6)
+  EngineTest.assert_equal([13, 16, 3, 2, 1, 4], data.unpack('C*'), 'bytes across two rows')
+  Bitmap::RtlMoveMemory_ip.call(bitmap.address + 12, [70, 60, 50, 80].pack('C*'), 4)
+  EngineTest.assert_equal([1, 2, 3, 4, 50, 60, 70, 80] + (9..16).to_a, bitmap.raw_data.unpack('C*'), 'pixels')
+end
+
+EngineTest.test('RtlMoveMemory stops at the end of a bitmap') do
+  bitmap = small_bitmap
+  data = "\xff" * 8
+  Bitmap::RtlMoveMemory_pi.call(data, bitmap.address + 12, 8)
+  EngineTest.assert_equal([7, 6, 5, 8, 255, 255, 255, 255], data.unpack('C*'), 'bytes read')
+  Bitmap::RtlMoveMemory_ip.call(bitmap.address + 12, "\0" * 40, 40)
+  EngineTest.assert_equal([1, 2, 3, 4, 0, 0, 0, 0] + (9..16).to_a, bitmap.raw_data.unpack('C*'), 'pixels')
+  past_the_end = Bitmap::RtlMoveMemory_pi.call(data, bitmap.address + 16, 4)
+  EngineTest.assert_equal(0, past_the_end, 'result past the end')
+end
+
+EngineTest.test('the address of a disposed bitmap leaves the buffer as it is') do
+  bitmap = small_bitmap
+  address = bitmap.address
+  bitmap.dispose
+  data = 'keep' * 1
+  EngineTest.assert_equal(0, Bitmap::RtlMoveMemory_pi.call(data, address, 4), 'result')
+  EngineTest.assert_equal('keep', data, 'buffer')
+end
+
+EngineTest.test('100 live bitmaps each keep their own pixels in a save') do
+  bitmaps = (0...100).map do |i|
+    bitmap = Bitmap.new(1, 1)
+    bitmap.raw_data = [i, i, i, 255].pack('C*')
+    bitmap
+  end
+  copies = bitmaps.map { |bitmap| Marshal.load(Marshal.dump(bitmap)) }
+  EngineTest.assert_equal((0...100).to_a, copies.map { |copy| copy.raw_data.unpack('C')[0] }, 'red values')
 end
 
 EngineTest.finish
