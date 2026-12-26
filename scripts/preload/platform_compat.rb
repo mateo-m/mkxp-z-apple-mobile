@@ -556,10 +556,13 @@ module IOS
   SECTION_FRAME_RE = /\A(?:(\d+):|Section(\d+):|\{(\d+)\}:)/.freeze
   FRAME_LINE_RE = /:(\d+)(?::in .*)?\z/.freeze
   LONE_CONSTANT_RE = /\A\s*(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\s*(?:(?:rescue\b|#).*)?\z/.freeze
+  OPEN_KEYWORD = /\b(?:and|or|not|return|if|unless|while|until|elsif|case|when)/.freeze
+  UNRELATED_RESCUE = /rescue\s+(?!=>|then\b|[;#])(?!.*\b(?:NameError|StandardError|Exception)\b)\S/.freeze
   # A line that the next one continues, and a line that ends the
-  # expression or the body before it.
-  OPEN_LINE_RE = %r{(?:[=,(\[+\-*/&<>:\\.]|\|\||\s\?|\b(?:and|or|not|return))\s*(?:#.*)?\z}.freeze
-  CLOSING_LINE_RE = /\A\s*(?:(?:end|else|elsif|when|ensure)\b|[)\]},.]|&\.)/.freeze
+  # expression or the body before it. A rescue that lets a NameError
+  # through ends the body too.
+  OPEN_LINE_RE = %r{(?:[=,(\[+\-*/&<>:\\.]|\|\||\s\?|#{OPEN_KEYWORD})\s*(?:#.*)?\z}.freeze
+  CLOSING_LINE_RE = /\A\s*(?:(?:end|else|elsif|when|ensure)\b|[)\]},.]|&\.|#{UNRELATED_RESCUE})/.freeze
   CONST_GET_FRAME_RE = /[`'#.]const_get'\z/.freeze
 
   # Name => index of the first section that declares it at column 0.

@@ -109,7 +109,9 @@ assert_eq(run_section(7, $RGSS_SCRIPTS[7][3]), :missing, 'a Shift JIS section na
 # Values that a script uses, on a line of their own.
 values = ["position =\n  N03::ACTOR_POSITION\n", "[1,\n # the add-on\n N03::ACTOR_POSITION\n].last\n",
           "def add_on_position\n  N03::ACTOR_POSITION\n\nend\nadd_on_position\n",
-          "if true\n  N03::ACTOR_POSITION\nelse\n  1\nend\n"]
+          "if true\n  N03::ACTOR_POSITION\nelse\n  1\nend\n",
+          "if\n  N03::ACTOR_POSITION\n  IOS::NullStub\nend\n",
+          "begin\n  N03::ACTOR_POSITION\nrescue LoadError\n  1\nend\n"]
 $RGSS_SCRIPTS = values.map { |code| [0, 'Values', '', code] }
 values.each_with_index do |code, index|
   assert_eq(run_section(index, code), IOS::NullStub, "a value on its own line stays a stub: #{code.inspect}")
@@ -117,11 +119,12 @@ end
 
 later = 'begin; SjisScene; rescue NameError; :missing; end'
 $RGSS_SCRIPTS = [[0, "\x82\x65", '', later], [0, 'Scene', '', "class SjisScene\nend\n"]]
-assert_eq(run_section(0, later), :missing, 'a Shift JIS section name does not break the check of the running section')
+assert_eq(run_section(0, later), :missing,
+          'a Shift JIS section name does not break the check of the running section')
 
 $RGSS_SCRIPTS = [[0, 'Other game', '', "class Unrelated\nend\n"],
                  [0, 'Idioma Selector', '', "class LanguageScene\nend\n"]]
 assert_eq(run_section(0, 'begin; LanguageScene; rescue NameError; :missing; end'), :missing,
           'a new script list is read again')
 
-test_passed('test_game_constants', 18)
+test_passed('test_game_constants', 20)
