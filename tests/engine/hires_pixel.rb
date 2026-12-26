@@ -3,8 +3,10 @@
 
 # With enableHires, get_pixel on a bitmap reads its high-res copy. It
 # must give the values that RPG Maker gives: a fully clear pixel keeps
-# its color, and a pixel outside the bitmap is 0, 0, 0, 0. Run it with
-# high-res on, at both texture scales:
+# its color, and a pixel outside the bitmap is 0, 0, 0, 0. The screen
+# has more pixels than the game asks for, so a clip box covers more
+# pixels on the screen than on a bitmap. Run it with high-res on, at
+# both texture scales:
 #
 #   tools/run-engine-tests.sh --suite hires_pixel.rb \
 #       --config '{"enableHires":true,"framebufferScalingFactor":2}'
@@ -18,7 +20,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('hires-pixel', 5)
+EngineTest.suite('hires-pixel', 7)
 
 SIZE = 32
 
@@ -57,6 +59,45 @@ EngineTest.test('a block takes the color of its opaque pixels') do
     bitmap.hires.set_pixel(0, 0, Color.new(200, 100, 50, 255))
     expected = [200, 100, 50, (255.0 / block).round]
     EngineTest.assert_equal(expected, EngineTest.pixel(bitmap, [0, 0]), 'pixel 0, 0')
+  end
+end
+
+WIDTH = Graphics.width
+HEIGHT = Graphics.height
+RED = Color.new(255, 0, 0, 255)
+
+def draw_in_viewport(width, height)
+  EngineTest.bitmap(WIDTH, HEIGHT, RED) do |bitmap|
+    EngineTest.owning(Viewport.new(0, 0, width, height)) do |viewport|
+      EngineTest.owning(Sprite.new(viewport)) do |sprite|
+        sprite.bitmap = bitmap
+        Graphics.update
+        yield
+      end
+    end
+  end
+end
+
+EngineTest.test('a viewport of the screen size fills the screen') do
+  draw_in_viewport(WIDTH, HEIGHT) do
+    EngineTest.owning(Graphics.snap_to_bitmap) do |snap|
+      screen = snap.hires
+      right = screen.width - 4
+      bottom = screen.height - 4
+      [[4, 4], [right, 4], [4, bottom], [right, bottom]].each do |point|
+        EngineTest.assert_pixel(screen, point, [255, 0, 0, 255], "screen #{point.inspect}")
+      end
+    end
+  end
+end
+
+EngineTest.test('a fill of the screen size on a larger bitmap stays in its box') do
+  draw_in_viewport(SIZE, SIZE) do
+    EngineTest.bitmap(WIDTH + SIZE, HEIGHT + SIZE) do |bitmap|
+      bitmap.fill_rect(0, 0, WIDTH, HEIGHT, RED)
+      EngineTest.assert_pixel(bitmap, [WIDTH - 1, HEIGHT - 1], [255, 0, 0, 255], 'last pixel in the box')
+      EngineTest.assert_pixel(bitmap, [WIDTH, HEIGHT], [0, 0, 0, 0], 'first pixel past the box')
+    end
   end
 end
 

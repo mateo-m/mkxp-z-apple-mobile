@@ -48,7 +48,7 @@ struct GLProperty
 	const T &get()    { return current; }
 	void set(const T &value)
 	{
-		if (value == current)
+		if (isApplied(value))
 			return;
 
 		init(value);
@@ -66,6 +66,7 @@ struct GLProperty
 	}
 private:
 	virtual void apply(const T &value) = 0;
+	virtual bool isApplied(const T &value) { return value == current; }
 
 	T current;
 	std::stack<T> stack;
@@ -85,6 +86,11 @@ public:
 
 private:
 	void apply(const IntRect &value);
+
+	/* With high-res on, the screen buffer needs other GL values for
+	 * the same box than a bitmap does, so an equal box can still be
+	 * wrong for the buffer that is bound now. */
+	bool isApplied(const IntRect &) { return false; }
 };
 
 class GLScissorTest : public GLProperty<bool>
