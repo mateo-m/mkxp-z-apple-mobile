@@ -205,6 +205,7 @@ public:
     void assumeRubyGC();
 
 	static void drawHeldText();
+	static void uploadHeldPixels();
 
 private:
 	void stretchBlt(IntRect destRect,

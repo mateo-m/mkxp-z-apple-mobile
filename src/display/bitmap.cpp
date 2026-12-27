@@ -253,6 +253,14 @@ struct BitmapPrivate
     std::vector<IntRect> heldTextRects;
     IntRect heldTextBox;
 
+    /* The part of `surface` that set_pixel changed and that the texture does
+     * not have yet. ANGLE on Metal makes a new buffer for each upload, so one
+     * upload per pixel makes a game that sets a whole picture wait seconds. */
+    IntRect heldPixelBox;
+
+    /* Nothing changed the bitmap since the last clear, so each pixel is 0 */
+    bool blank;
+
     // For high-resolution texture replacement.
     Bitmap *selfHires;
     Bitmap *selfLores;
@@ -264,6 +272,7 @@ struct BitmapPrivate
     selfHires(0),
     selfLores(0),
     surface(0),
+    blank(false),
     assumingRubyGC(false)
     {
         format = SDL_AllocFormat(SDL_PIXELFORMAT_ABGR8888);
@@ -587,13 +596,33 @@ struct BitmapPrivate
             surface = 0;
         }
         
+        blank = false;
         self->modified();
     }
 
     bool holdText(const SDL_Surface *text, IntRect textRect, IntRect destRect);
     void drawOwnHeldText();
     void dropHeldText();
+
+    bool holdPixel(int x, int y);
+    void uploadSurfaceRect(const IntRect &rect);
+    void uploadHeldPixels();
+    void dropHeldPixels();
+
+    void drawOwnHeld()
+    {
+        drawOwnHeldText();
+        uploadHeldPixels();
+    }
+
+    void dropHeld()
+    {
+        dropHeldText();
+        dropHeldPixels();
+    }
 };
+
+static std::vector<BitmapPrivate*> heldPixelOwners;
 
 static BitmapPrivate *heldTextOwner = 0;
 
@@ -607,6 +636,15 @@ static const size_t heldTextMaxPixels = 2048 * 2048;
  * iPhone 13 Pro, a box of 300 000 pixels takes less time than one more draw,
  * and a box of 1 000 000 pixels takes more. */
 static const int heldTextMaxBoxPixels = 640 * 480;
+
+static IntRect boxAround(const IntRect &a, const IntRect &b)
+{
+    int left = std::min(a.x, b.x);
+    int top = std::min(a.y, b.y);
+    int right = std::max(a.x + a.w, b.x + b.w);
+    int bottom = std::max(a.y + a.h, b.y + b.h);
+    return IntRect(left, top, right - left, bottom - top);
+}
 
 struct BitmapOpenHandler : FileSystem::OpenHandler
 {
@@ -920,7 +958,7 @@ Bitmap::Bitmap(void *pixeldata, int width, int height)
 Bitmap::Bitmap(const Bitmap &other, int frame)
 {
     other.guardDisposed();
-    other.p->drawOwnHeldText();
+    other.p->drawOwnHeld();
     other.ensureNonMega();
     if (frame > -2) other.ensureAnimated();
     
@@ -1159,7 +1197,7 @@ DEF_ATTR_RD_SIMPLE(Bitmap, Hires, Bitmap*, p->selfHires)
 
 void Bitmap::setHires(Bitmap *hires) {
     guardDisposed();
-    p->drawOwnHeldText();
+    p->drawOwnHeld();
 
     Debug() << "BUG: High-res Bitmap setHires not fully implemented, expect bugs";
     if (p->selfHires && !p->selfHires->isDisposed())
@@ -1330,13 +1368,7 @@ bool BitmapPrivate::holdText(const SDL_Surface *text, IntRect textRect, IntRect 
     
     IntRect box = destRect;
     if (heldTextOwner == this)
-    {
-        int left = std::min(heldTextBox.x, destRect.x);
-        int top = std::min(heldTextBox.y, destRect.y);
-        int right = std::max(heldTextBox.x + heldTextBox.w, destRect.x + destRect.w);
-        int bottom = std::max(heldTextBox.y + heldTextBox.h, destRect.y + destRect.h);
-        box = IntRect(left, top, right - left, bottom - top);
-    }
+        box = boxAround(heldTextBox, destRect);
     
     if (heldTextOwner != this || box.w * box.h > heldTextMaxBoxPixels)
     {
@@ -1385,6 +1417,84 @@ void BitmapPrivate::dropHeldText()
     heldTextRects.clear();
 }
 
+bool BitmapPrivate::holdPixel(int x, int y)
+{
+    /* The surface of a bitmap with a high-res copy can be old */
+    if (selfHires)
+        return false;
+
+    if (!surface && blank && !isPaged() && !pixman_region32_not_empty(&tainted))
+        allocSurface();
+
+    if (!surface)
+        return false;
+
+    const IntRect pixel(x, y, 1, 1);
+
+    if (heldPixelBox.w > 0)
+    {
+        heldPixelBox = boxAround(heldPixelBox, pixel);
+        return true;
+    }
+
+    heldPixelBox = pixel;
+    heldPixelOwners.push_back(this);
+    return true;
+}
+
+void BitmapPrivate::uploadSurfaceRect(const IntRect &rect)
+{
+    if (isPaged())
+    {
+        pageGrid.forEachSlice(rect.x, rect.y, rect.w, rect.h, [&](const BitmapPageSlice &s) {
+            TEX::bind(pages[s.pageIndex].tex);
+            GLMeta::subRectImageUpload(surface->w, s.globalRect.x, s.globalRect.y,
+                                       s.localRect.x, s.localRect.y,
+                                       s.localRect.w, s.localRect.h,
+                                       surface, GL_RGBA);
+            GLMeta::subRectImageEnd();
+        });
+    }
+    else
+    {
+        TEX::bind(gl.tex);
+
+        /* Extract the sub-rect from the (row-aligned, full-width) CPU
+         * surface. `subRectImageUpload` handles both the GLES3 /
+         * GL_EXT_unpack_subimage fast path (pixel-store state) and the
+         * fallback path (SDL_BlitSurface into a tight scratch). The
+         * paired `subRectImageEnd` is MANDATORY: without it, the unpack
+         * row-length / skip state leaks into the next unrelated GL
+         * texture upload and corrupts it silently. */
+        GLMeta::subRectImageUpload(surface->w, rect.x, rect.y, rect.x, rect.y, rect.w, rect.h, surface, GL_RGBA);
+        GLMeta::subRectImageEnd();
+    }
+}
+
+void BitmapPrivate::uploadHeldPixels()
+{
+    if (heldPixelBox.w == 0)
+        return;
+
+    uploadSurfaceRect(heldPixelBox);
+    dropHeldPixels();
+}
+
+void BitmapPrivate::dropHeldPixels()
+{
+    if (heldPixelBox.w == 0)
+        return;
+
+    heldPixelBox = IntRect();
+    heldPixelOwners.erase(std::find(heldPixelOwners.begin(), heldPixelOwners.end(), this));
+}
+
+void Bitmap::uploadHeldPixels()
+{
+    while (!heldPixelOwners.empty())
+        heldPixelOwners.back()->uploadHeldPixels();
+}
+
 void Bitmap::drawHeldText()
 {
     BitmapPrivate *p = heldTextOwner;
@@ -1422,8 +1532,8 @@ void Bitmap::stretchBlt(IntRect destRect,
     if (source.isDisposed())
         return;
     
-    p->drawOwnHeldText();
-    source.p->drawOwnHeldText();
+    p->drawOwnHeld();
+    source.p->drawOwnHeld();
     stretchBlt(destRect, source, sourceRect, opacity, smooth, nullptr);
 }
 
@@ -2176,7 +2286,7 @@ void Bitmap::fillRect(int x, int y,
 void Bitmap::fillRect(const IntRect &rect, const Vec4 &color)
 {
     guardDisposed();
-    p->drawOwnHeldText();
+    p->drawOwnHeld();
     
     GUARD_ANIMATED;
     
@@ -2227,7 +2337,7 @@ void Bitmap::gradientFillRect(const IntRect &rect,
                               bool vertical)
 {
     guardDisposed();
-    p->drawOwnHeldText();
+    p->drawOwnHeld();
     
     GUARD_MEGA;
     GUARD_ANIMATED;
@@ -2301,7 +2411,7 @@ void Bitmap::clearRect(int x, int y, int width, int height)
 void Bitmap::clearRect(const IntRect &rect)
 {
     guardDisposed();
-    p->drawOwnHeldText();
+    p->drawOwnHeld();
     
     GUARD_ANIMATED;
     
@@ -2331,7 +2441,7 @@ void Bitmap::clearRect(const IntRect &rect)
 void Bitmap::blur()
 {
     guardDisposed();
-    p->drawOwnHeldText();
+    p->drawOwnHeld();
     
     GUARD_MEGA;
     GUARD_ANIMATED;
@@ -2596,7 +2706,7 @@ void Bitmap::blur()
 void Bitmap::radialBlur(int angle, int divisions)
 {
     guardDisposed();
-    p->drawOwnHeldText();
+    p->drawOwnHeld();
     
     GUARD_MEGA;
     GUARD_ANIMATED;
@@ -2841,7 +2951,7 @@ void Bitmap::radialBlur(int angle, int divisions)
 void Bitmap::clear()
 {
     guardDisposed();
-    p->dropHeldText();
+    p->dropHeld();
     
     GUARD_ANIMATED;
     
@@ -2879,6 +2989,7 @@ void Bitmap::clear()
     p->clearTaintedArea();
     
     p->onModified();
+    p->blank = true;
 }
 
 static uint32_t &getPixelAt(SDL_Surface *surf, SDL_PixelFormat *form, int x, int y)
@@ -3023,17 +3134,20 @@ void Bitmap::setPixel(int x, int y, const Color &color)
         (uint8_t) clamp<double>(color.alpha, 0, 255)
     };
 
-    if (p->isPaged())
+    if (!p->holdPixel(x, y))
     {
-        int idx = p->pageGrid.pageIndexAt(x, y);
-        BitmapPageRect b = p->pageGrid.pageBounds(idx);
-        TEX::bind(p->pages[idx].tex);
-        TEX::uploadSubImage(x - b.x, y - b.y, 1, 1, &pixel, GL_RGBA);
-    }
-    else
-    {
-        TEX::bind(p->gl.tex);
-        TEX::uploadSubImage(x, y, 1, 1, &pixel, GL_RGBA);
+        if (p->isPaged())
+        {
+            int idx = p->pageGrid.pageIndexAt(x, y);
+            BitmapPageRect b = p->pageGrid.pageBounds(idx);
+            TEX::bind(p->pages[idx].tex);
+            TEX::uploadSubImage(x - b.x, y - b.y, 1, 1, &pixel, GL_RGBA);
+        }
+        else
+        {
+            TEX::bind(p->gl.tex);
+            TEX::uploadSubImage(x, y, 1, 1, &pixel, GL_RGBA);
+        }
     }
     
     p->addTaintedArea(IntRect(x, y, 1, 1));
@@ -3055,7 +3169,7 @@ bool Bitmap::getRaw(void *output, int output_size) const
     if (output_size != width()*height()*4) return false;
     
     guardDisposed();
-    p->drawOwnHeldText();
+    p->drawOwnHeld();
     
     if (!p->animation.enabled && hasHires()) {
         const Vec2i hiresSize(p->selfHires->width(), p->selfHires->height());
@@ -3081,7 +3195,7 @@ bool Bitmap::getRaw(void *output, int output_size) const
 void Bitmap::replaceRaw(void *pixel_data, int size)
 {
     guardDisposed();
-    p->drawOwnHeldText();
+    p->drawOwnHeld();
     
     GUARD_MEGA;
     
@@ -3150,7 +3264,7 @@ void Bitmap::replaceRaw(void *pixel_data, int size)
 void Bitmap::uploadCPURect(int x, int y, int w, int h)
 {
     guardDisposed();
-    p->drawOwnHeldText();
+    p->drawOwnHeld();
 
     /* Mega surfaces have no GPU texture; painting on them is valid
      * but there's nothing to sync. Callers that hold a mega-surface
@@ -3199,31 +3313,7 @@ void Bitmap::uploadCPURect(int x, int y, int w, int h)
     if (x + w > bw) w = bw - x;
     if (y + h > bh) h = bh - y;
 
-    if (p->isPaged())
-    {
-        p->pageGrid.forEachSlice(x, y, w, h, [&](const BitmapPageSlice &s) {
-            TEX::bind(p->pages[s.pageIndex].tex);
-            GLMeta::subRectImageUpload(bw, s.globalRect.x, s.globalRect.y,
-                                       s.localRect.x, s.localRect.y,
-                                       s.localRect.w, s.localRect.h,
-                                       p->surface, GL_RGBA);
-            GLMeta::subRectImageEnd();
-        });
-    }
-    else
-    {
-        TEX::bind(p->gl.tex);
-
-        /* Extract the sub-rect from the (row-aligned, full-width) CPU
-         * surface. `subRectImageUpload` handles both the GLES3 /
-         * GL_EXT_unpack_subimage fast path (pixel-store state) and the
-         * fallback path (SDL_BlitSurface into a tight scratch). The
-         * paired `subRectImageEnd` is MANDATORY: without it, the unpack
-         * row-length / skip state leaks into the next unrelated GL
-         * texture upload and corrupts it silently. */
-        GLMeta::subRectImageUpload(bw, x, y, x, y, w, h, p->surface, GL_RGBA);
-        GLMeta::subRectImageEnd();
-    }
+    p->uploadSurfaceRect(IntRect(x, y, w, h));
 
     taintArea(IntRect(x, y, w, h));
 
@@ -3239,7 +3329,7 @@ void Bitmap::uploadCPURect(int x, int y, int w, int h)
 void Bitmap::saveToFile(const char *filename)
 {
     guardDisposed();
-    p->drawOwnHeldText();
+    p->drawOwnHeld();
     
     SDL_Surface *surf = SDL_CreateRGBSurface(0, width(), height(),p->format->BitsPerPixel, p->format->Rmask,p->format->Gmask,p->format->Bmask,p->format->Amask);
     
@@ -3288,7 +3378,7 @@ void Bitmap::saveToFile(const char *filename)
 void Bitmap::hueChange(int hue)
 {
     guardDisposed();
-    p->drawOwnHeldText();
+    p->drawOwnHeld();
     
     GUARD_MEGA;
     GUARD_ANIMATED;
@@ -3840,6 +3930,8 @@ void Bitmap::drawText(const IntRect &rect, const char *str, int align)
     Bitmap txtBitmap(txtSurf, nullptr, true);
     bool smooth = squeeze != 1.0f;
     
+    p->uploadHeldPixels();
+
     if (!smooth && p->holdText(txtSurf, sourceRect, destRect))
         return;
     
@@ -4341,8 +4433,8 @@ int Bitmap::addFrame(Bitmap &source, int position)
 {
     guardDisposed();
     source.guardDisposed();
-    p->drawOwnHeldText();
-    source.p->drawOwnHeldText();
+    p->drawOwnHeld();
+    source.p->drawOwnHeld();
     
     GUARD_MEGA;
 
@@ -4583,7 +4675,7 @@ void Bitmap::assumeRubyGC()
 
 void Bitmap::releaseResources()
 {
-    p->dropHeldText();
+    p->dropHeld();
 
     loresDispCon.disconnect();
     if (p->selfLores && !p->selfLores->isDisposed() && p->selfLores->p && p->selfLores->p->selfHires == this)
