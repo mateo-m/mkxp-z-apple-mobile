@@ -281,6 +281,21 @@ check('add_frame takes bitmaps that set_pixel wrote to') do |kind|
   end
 end
 
+check('set_pixel keeps its pixels when another thread uses the bitmap next') do |kind|
+  uses = [
+    proc(&:raw_data),
+    proc { |bitmap| bitmap.fill_rect(8, 8, 1, 1, BLUE) }
+  ]
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    uses.each_with_index do |use, x|
+      bitmap.get_pixel(0, 0)
+      bitmap.set_pixel(x, 0, GREEN)
+      Thread.new { use.call(bitmap) }.join
+      assert_copied_pixel(bitmap, [x, 0], GREEN_PIXEL, "the pixel before use #{x}")
+    end
+  end
+end
+
 # The tilemap copies its tileset when it prepares a draw. It is older than
 # the tileset, so in the same signal group its slot would run first.
 check('a tilemap shows the pixels that set_pixel wrote to its tileset') do |kind|

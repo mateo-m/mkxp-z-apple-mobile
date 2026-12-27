@@ -30,6 +30,8 @@
 
 #include <pixman.h>
 
+#include <EGL/egl.h>
+
 #include "gl-util.h"
 #include "gl-meta.h"
 #include "quad.h"
@@ -594,7 +596,7 @@ struct BitmapPrivate
     
     void onModified(bool freeSurface = true)
     {
-        if (surface && freeSurface)
+        if (surface && freeSurface && heldPixelBox.w == 0)
         {
             SDL_FreeSurface(surface);
             surface = 0;
@@ -619,7 +621,10 @@ struct BitmapPrivate
 
         /* GLMeta::blitSource can read the texture of the high-res copy */
         if (selfHires && !selfHires->isDisposed())
-            selfHires->p->drawOwnHeld();
+        {
+            selfHires->p->drawOwnHeldText();
+            selfHires->p->uploadHeldPixels();
+        }
     }
 
     void dropHeld()
@@ -1472,7 +1477,9 @@ void BitmapPrivate::uploadSurfaceRect(const IntRect &rect)
 
 void BitmapPrivate::uploadHeldPixels()
 {
-    if (heldPixelBox.w == 0)
+    /* An upload does nothing on a thread that has no GL context, such as a
+     * second Ruby thread. The pixels wait for a use on one that has it. */
+    if (heldPixelBox.w == 0 || eglGetCurrentContext() == EGL_NO_CONTEXT)
         return;
 
     uploadSurfaceRect(heldPixelBox);
@@ -4456,6 +4463,7 @@ int Bitmap::addFrame(Bitmap &source, int position)
         if (p->surface)
             SDL_FreeSurface(p->surface);
         p->surface = 0;
+        p->heldPixelBox = IntRect();
         p->blank = false;
         p->gl = TEXFBO();
     }
