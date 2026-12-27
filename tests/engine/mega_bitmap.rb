@@ -140,11 +140,15 @@ end
 # The engine keeps the pixels of set_pixel on the CPU and sends them to
 # the texture before the next use of the bitmap. These checks read a copy
 # that the GPU made, because get_pixel reads the CPU.
-def assert_copied_pixel(bitmap, point, expected, label)
+def copied_pixel(bitmap, point)
   EngineTest.bitmap(1, 1) do |copy|
     copy.blt(0, 0, bitmap, Rect.new(point[0], point[1], 1, 1))
-    EngineTest.assert_pixel(copy, [0, 0], expected, label)
+    EngineTest.pixel(copy, [0, 0])
   end
+end
+
+def assert_copied_pixel(bitmap, point, expected, label)
+  EngineTest.assert_equal(expected, copied_pixel(bitmap, point), label)
 end
 
 check('blt copies the pixels that set_pixel wrote') do |kind|
@@ -296,21 +300,22 @@ check('set_pixel keeps its pixels when another thread uses the bitmap next') do 
   end
 end
 
-def assert_set_pixel_keeps_red(bitmap, kind)
+def assert_set_pixel_keeps_others(bitmap, kind)
   last = last_point(kind)
+  before = copied_pixel(bitmap, [8, 8])
   bitmap.set_pixel(0, 0, GREEN)
   bitmap.set_pixel(last[0], last[1], GREEN)
   assert_copied_pixel(bitmap, [0, 0], GREEN_PIXEL, 'the pixel that was set')
-  assert_copied_pixel(bitmap, [8, 8], RED_PIXEL, 'a pixel between the two')
+  assert_copied_pixel(bitmap, [8, 8], before, 'a pixel between the two')
 end
 
-# GL calls do nothing on another thread, so the texture stays red.
+# Only on Ruby 1.8 does another thread change the texture: its threads share one OS thread.
 check('set_pixel keeps the other pixels when another thread read or cleared the bitmap before') do |kind|
   uses = [proc { |bitmap| bitmap.get_pixel(0, 0) }, proc(&:clear)]
   uses.each do |use|
     EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
       Thread.new { use.call(bitmap) }.join
-      assert_set_pixel_keeps_red(bitmap, kind)
+      assert_set_pixel_keeps_others(bitmap, kind)
     end
   end
 end
@@ -319,7 +324,7 @@ check('set_pixel keeps the other pixels when another thread painted the bitmap b
   EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
     bitmap.get_pixel(0, 0)
     Thread.new { HM7::Native.apply_opacity(bitmap, 128) }.join
-    assert_set_pixel_keeps_red(bitmap, kind)
+    assert_set_pixel_keeps_others(bitmap, kind)
   end
 end
 
@@ -344,7 +349,7 @@ check('set_pixel keeps the other pixels when the bitmap had a high-res copy befo
       bitmap.hires = hires
       EngineTest.bitmap(8, 8) { |zoomed| HM7::Native.apply_zoom(zoomed, bitmap, 0) }
       bitmap.hires = nil
-      assert_set_pixel_keeps_red(bitmap, kind)
+      assert_set_pixel_keeps_others(bitmap, kind)
     end
   end
 end
