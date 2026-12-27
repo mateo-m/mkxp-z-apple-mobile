@@ -189,6 +189,7 @@ check('set_pixel keeps its place between the calls around it') do |kind|
     assert_copied_pixel(bitmap, [4, 4], GREEN_PIXEL, 'the pixel before the fill')
     assert_copied_pixel(bitmap, [12, 4], BLUE_PIXEL, 'the pixel under the fill')
     assert_copied_pixel(bitmap, [13, 4], GREEN_PIXEL, 'the pixel after the fill')
+    bitmap.get_pixel(0, 0)
     bitmap.set_pixel(4, 4, WHITE)
     bitmap.clear
     assert_copied_pixel(bitmap, [4, 4], CLEAR_PIXEL, 'the pixel before the clear')
@@ -281,7 +282,7 @@ check('add_frame takes bitmaps that set_pixel wrote to') do |kind|
 end
 
 # The tilemap copies its tileset when it prepares a draw. It is older than
-# the tileset, so its slot is before the slot of the tileset.
+# the tileset, so in the same signal group its slot would run first.
 check('a tilemap shows the pixels that set_pixel wrote to its tileset') do |kind|
   EngineTest.owning(Tilemap.new) do |tilemap|
     EngineTest.bitmap(256, kind.paged ? PAGE_LIMIT + 64 : 32, RED) do |tileset|

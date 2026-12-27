@@ -618,7 +618,7 @@ struct BitmapPrivate
         uploadHeldPixels();
 
         /* GLMeta::blitSource can read the texture of the high-res copy */
-        if (selfHires)
+        if (selfHires && !selfHires->isDisposed())
             selfHires->p->drawOwnHeld();
     }
 
