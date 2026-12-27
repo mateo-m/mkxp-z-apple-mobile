@@ -296,6 +296,32 @@ check('set_pixel keeps its pixels when another thread uses the bitmap next') do 
   end
 end
 
+def assert_set_pixel_keeps_red(bitmap, kind)
+  last = last_point(kind)
+  bitmap.set_pixel(0, 0, GREEN)
+  bitmap.set_pixel(last[0], last[1], GREEN)
+  assert_copied_pixel(bitmap, [0, 0], GREEN_PIXEL, 'the pixel that was set')
+  assert_copied_pixel(bitmap, [8, 8], RED_PIXEL, 'a pixel between the two')
+end
+
+check('set_pixel keeps the other pixels when another thread read the bitmap before') do |kind|
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    Thread.new { bitmap.get_pixel(0, 0) }.join
+    assert_set_pixel_keeps_red(bitmap, kind)
+  end
+end
+
+check('set_pixel keeps the other pixels when the bitmap had a high-res copy before') do |kind|
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    EngineTest.bitmap(kind.width / 2, kind.height / 2, BLUE) do |hires|
+      bitmap.hires = hires
+      EngineTest.bitmap(8, 8) { |zoomed| HM7::Native.apply_zoom(zoomed, bitmap, 0) }
+      bitmap.hires = nil
+      assert_set_pixel_keeps_red(bitmap, kind)
+    end
+  end
+end
+
 # The tilemap copies its tileset when it prepares a draw. It is older than
 # the tileset, so in the same signal group its slot would run first.
 check('a tilemap shows the pixels that set_pixel wrote to its tileset') do |kind|

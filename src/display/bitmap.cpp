@@ -263,6 +263,11 @@ struct BitmapPrivate
     /* Nothing changed the bitmap since the last clear, so each pixel is 0 */
     bool blank;
 
+    /* `surface` does not have the pixels of the texture: it was read from the
+     * high-res copy, or on a thread without a GL context, where a read gives
+     * nothing. An upload of a box from it would erase the texture. */
+    bool surfaceDiffers;
+
     // For high-resolution texture replacement.
     Bitmap *selfHires;
     Bitmap *selfLores;
@@ -275,6 +280,7 @@ struct BitmapPrivate
     selfLores(0),
     surface(0),
     blank(false),
+    surfaceDiffers(false),
     assumingRubyGC(false)
     {
         format = SDL_AllocFormat(SDL_PIXELFORMAT_ABGR8888);
@@ -445,6 +451,7 @@ struct BitmapPrivate
                                        format->Rmask, format->Gmask,
                                        format->Bmask, format->Amask);
         SDL_SetSurfaceBlendMode(surface, SDL_BLENDMODE_NONE);
+        surfaceDiffers = false;
     }
     
     void clearTaintedArea()
@@ -647,6 +654,12 @@ static const size_t heldMaxPixels = 2048 * 2048;
  * iPhone 13 Pro, a box of 300 000 pixels takes less time than one more draw,
  * and a box of 1 000 000 pixels takes more. */
 static const int heldTextMaxBoxPixels = 640 * 480;
+
+/* A second Ruby thread has no GL context, and GL calls do nothing on it */
+static bool hasContext()
+{
+    return eglGetCurrentContext() != EGL_NO_CONTEXT;
+}
 
 static IntRect boxAround(const IntRect &a, const IntRect &b)
 {
@@ -1437,7 +1450,7 @@ bool BitmapPrivate::holdPixel(int x, int y)
     if (!surface && blank && !isPaged() && (size_t) gl.width * gl.height <= heldMaxPixels)
         allocSurface();
 
-    if (!surface)
+    if (!surface || surfaceDiffers)
         return false;
 
     const IntRect pixel(x, y, 1, 1);
@@ -1477,9 +1490,8 @@ void BitmapPrivate::uploadSurfaceRect(const IntRect &rect)
 
 void BitmapPrivate::uploadHeldPixels()
 {
-    /* An upload does nothing on a thread that has no GL context, such as a
-     * second Ruby thread. The pixels wait for a use on one that has it. */
-    if (heldPixelBox.w == 0 || eglGetCurrentContext() == EGL_NO_CONTEXT)
+    /* The pixels wait for a use on a thread that has the context */
+    if (heldPixelBox.w == 0 || !hasContext())
         return;
 
     uploadSurfaceRect(heldPixelBox);
@@ -2982,7 +2994,7 @@ void Bitmap::clear()
     p->clearTaintedArea();
     
     p->onModified();
-    p->blank = true;
+    p->blank = hasContext();
 }
 
 static uint32_t &getPixelAt(SDL_Surface *surf, SDL_PixelFormat *form, int x, int y)
@@ -4279,11 +4291,13 @@ SDL_Surface *Bitmap::loadSurface() const
         if (!p->surface)
             p->allocSurface();
         getRaw(p->surface->pixels, width() * height() * 4);
+        p->surfaceDiffers = true;
     }
     else if (!p->surface)
     {
         p->allocSurface();
         p->readPixels(p->surface->pixels);
+        p->surfaceDiffers = !hasContext();
     }
 
     return p->surface;
