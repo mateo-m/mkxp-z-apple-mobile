@@ -270,8 +270,8 @@ struct BitmapPrivate
     bool blank;
 
     /* `surface` does not have the pixels of the texture: it was read from the
-     * high-res copy, or on a thread without a GL context, where a read gives
-     * nothing. An upload of a box from it would erase the texture. */
+     * high-res copy, or it was read or painted on a thread without a GL
+     * context. An upload of a box from it would change other pixels. */
     bool surfaceDiffers;
 
     // For high-resolution texture replacement.
@@ -3316,6 +3316,8 @@ void Bitmap::uploadCPURect(int x, int y, int w, int h)
     if (y + h > bh) h = bh - y;
 
     p->uploadSurfaceRect(IntRect(x, y, w, h));
+    if (!hasContext())
+        p->surfaceDiffers = true;
 
     taintArea(IntRect(x, y, w, h));
 
@@ -4283,6 +4285,11 @@ SDL_Surface *Bitmap::loadSurface() const
     {
         if (p->selfHires->width() == width() && p->selfHires->height() == height())
             return p->selfHires->loadSurface();
+
+        /* Without a context, the held pixels are only in the surface */
+        p->uploadHeldPixels();
+        if (p->heldPixelBox.w != 0)
+            return p->surface;
 
         /* blt draws on the high-res copy only, so pixels read before can be old */
         if (!p->surface)

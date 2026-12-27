@@ -304,10 +304,37 @@ def assert_set_pixel_keeps_red(bitmap, kind)
   assert_copied_pixel(bitmap, [8, 8], RED_PIXEL, 'a pixel between the two')
 end
 
-check('set_pixel keeps the other pixels when another thread read the bitmap before') do |kind|
+# GL calls do nothing on another thread, so the texture stays red.
+check('set_pixel keeps the other pixels when another thread read or cleared the bitmap before') do |kind|
+  uses = [proc { |bitmap| bitmap.get_pixel(0, 0) }, proc(&:clear)]
+  uses.each do |use|
+    EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+      Thread.new { use.call(bitmap) }.join
+      assert_set_pixel_keeps_red(bitmap, kind)
+    end
+  end
+end
+
+check('set_pixel keeps the other pixels when another thread painted the bitmap before') do |kind|
   EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
-    Thread.new { bitmap.get_pixel(0, 0) }.join
+    bitmap.get_pixel(0, 0)
+    Thread.new { HM7::Native.apply_opacity(bitmap, 128) }.join
     assert_set_pixel_keeps_red(bitmap, kind)
+  end
+end
+
+check('set_pixel keeps its pixels when another thread reads a bitmap with a high-res copy') do |kind|
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    EngineTest.bitmap(kind.width / 2, kind.height / 2, BLUE) do |hires|
+      bitmap.get_pixel(0, 0)
+      bitmap.hires = hires
+      bitmap.set_pixel(0, 0, GREEN)
+      EngineTest.bitmap(8, 8) do |zoomed|
+        Thread.new { HM7::Native.apply_zoom(zoomed, bitmap, 0) }.join
+      end
+      bitmap.hires = nil
+      assert_copied_pixel(bitmap, [0, 0], GREEN_PIXEL, 'the pixel that was set')
+    end
   end
 end
 
