@@ -3046,7 +3046,7 @@ Color Bitmap::getPixel(int x, int y) const
     guardDisposed();
     
     /* bitmapGetPixel takes the graphics lock only for a bitmap that has no
-     * copy of its pixels on the CPU. A bitmap that holds text has no copy. */
+     * copy of its pixels on the CPU. A bitmap that holds text gives none. */
     p->drawOwnHeldText();
     
     GUARD_ANIMATED;
@@ -4255,7 +4255,9 @@ void Bitmap::drawPagedQuad(ShaderBase &shader, const Vec2i &translation,
 /* With a high-res copy, the low-res surface is not what getPixel reads */
 SDL_Surface *Bitmap::surface() const
 {
-    return hasHires() ? nullptr : p->surface;
+    /* A frame that draws the held text frees the surface, and it runs while
+     * other Ruby threads run. With nullptr, bitmapGetPixel takes the lock. */
+    return hasHires() || p->heldTextBox.w != 0 ? nullptr : p->surface;
 }
 
 SDL_Surface *Bitmap::loadSurface() const
