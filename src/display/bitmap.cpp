@@ -4471,6 +4471,7 @@ int Bitmap::addFrame(Bitmap &source, int position)
         
         if (p->surface)
             SDL_FreeSurface(p->surface);
+        p->surface = 0;
         p->gl = TEXFBO();
     }
     

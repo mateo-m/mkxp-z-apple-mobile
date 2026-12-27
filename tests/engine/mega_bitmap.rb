@@ -232,6 +232,39 @@ check('the screen shows the pixels that set_pixel wrote') do |kind|
   end
 end
 
+check('set_pixel keeps the color of a pixel that is not opaque') do |kind|
+  EngineTest.bitmap(kind.width, kind.height) do |bitmap|
+    bitmap.set_pixel(3, 3, Color.new(200, 100, 50, 128))
+    bitmap.set_pixel(4, 3, Color.new(200, 100, 50, 0))
+    EngineTest.owning(bitmap.clone) do |copy|
+      EngineTest.assert_pixel(copy, [3, 3], [200, 100, 50, 128], 'the half transparent pixel')
+      EngineTest.assert_pixel(copy, [4, 3], [200, 100, 50, 0], 'the transparent pixel')
+    end
+  end
+end
+
+def assert_frame_pixel(bitmap, frame, expected)
+  EngineTest.owning(bitmap.snap_to_bitmap(frame)) do |copy|
+    EngineTest.assert_pixel(copy, [0, 0], expected, "frame #{frame}")
+  end
+end
+
+check('add_frame takes bitmaps that set_pixel wrote to') do |kind|
+  EngineTest.bitmap(kind.width, kind.height) do |bitmap|
+    bitmap.set_pixel(0, 0, RED)
+    EngineTest.bitmap(kind.width, kind.height) do |frame|
+      frame.set_pixel(0, 0, GREEN)
+      if kind.paged
+        EngineTest.assert_raises('larger than the texture limit', 'add_frame') { bitmap.add_frame(frame) }
+      else
+        bitmap.add_frame(frame)
+        assert_frame_pixel(bitmap, 0, RED_PIXEL)
+        assert_frame_pixel(bitmap, 1, GREEN_PIXEL)
+      end
+    end
+  end
+end
+
 def each_point_ms(bitmap)
   start = Time.now
   bitmap.height.times { |y| bitmap.width.times { |x| yield x, y } }
