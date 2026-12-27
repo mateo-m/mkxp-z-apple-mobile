@@ -266,6 +266,10 @@ struct BitmapPrivate
      * upload per pixel makes a game that sets a whole picture wait seconds. */
     IntRect heldPixelBox;
 
+    /* A copy of `surface` from before another thread could paint on it. If
+     * there is one, the pixels of `heldPixelBox` come from here. */
+    SDL_Surface *heldSurface;
+
     /* Nothing changed the bitmap since the last clear, so each pixel is 0 */
     bool blank;
 
@@ -285,6 +289,7 @@ struct BitmapPrivate
     selfHires(0),
     selfLores(0),
     surface(0),
+    heldSurface(0),
     blank(false),
     surfaceDiffers(false),
     assumingRubyGC(false)
@@ -609,7 +614,7 @@ struct BitmapPrivate
     
     void onModified(bool freeSurface = true)
     {
-        if (surface && freeSurface && heldPixelBox.w == 0)
+        if (surface && freeSurface && (heldPixelBox.w == 0 || heldSurface))
         {
             SDL_FreeSurface(surface);
             surface = 0;
@@ -624,8 +629,10 @@ struct BitmapPrivate
     void dropHeldText();
 
     bool holdPixel(int x, int y);
-    void uploadSurfaceRect(const IntRect &rect);
+    void uploadSurfaceRect(SDL_Surface *source, const IntRect &rect);
     void uploadHeldPixels();
+    void dropHeldPixels();
+    void keepHeldPixels();
 
     void drawOwnHeld()
     {
@@ -1450,16 +1457,16 @@ bool BitmapPrivate::holdPixel(int x, int y)
     return true;
 }
 
-void BitmapPrivate::uploadSurfaceRect(const IntRect &rect)
+void BitmapPrivate::uploadSurfaceRect(SDL_Surface *source, const IntRect &rect)
 {
     if (isPaged())
     {
         pageGrid.forEachSlice(rect.x, rect.y, rect.w, rect.h, [&](const BitmapPageSlice &s) {
             TEX::bind(pages[s.pageIndex].tex);
-            GLMeta::subRectImageUpload(surface->w, s.globalRect.x, s.globalRect.y,
+            GLMeta::subRectImageUpload(source->w, s.globalRect.x, s.globalRect.y,
                                        s.localRect.x, s.localRect.y,
                                        s.localRect.w, s.localRect.h,
-                                       surface, GL_RGBA);
+                                       source, GL_RGBA);
             GLMeta::subRectImageEnd();
         });
     }
@@ -1474,7 +1481,7 @@ void BitmapPrivate::uploadSurfaceRect(const IntRect &rect)
          * paired `subRectImageEnd` is MANDATORY: without it, the unpack
          * row-length / skip state leaks into the next unrelated GL
          * texture upload and corrupts it silently. */
-        GLMeta::subRectImageUpload(surface->w, rect.x, rect.y, rect.x, rect.y, rect.w, rect.h, surface, GL_RGBA);
+        GLMeta::subRectImageUpload(source->w, rect.x, rect.y, rect.x, rect.y, rect.w, rect.h, source, GL_RGBA);
         GLMeta::subRectImageEnd();
     }
 }
@@ -1485,8 +1492,25 @@ void BitmapPrivate::uploadHeldPixels()
     if (heldPixelBox.w == 0 || !hasContext())
         return;
 
-    uploadSurfaceRect(heldPixelBox);
+    uploadSurfaceRect(heldSurface ? heldSurface : surface, heldPixelBox);
+    dropHeldPixels();
+}
+
+void BitmapPrivate::dropHeldPixels()
+{
+    SDL_FreeSurface(heldSurface);
+    heldSurface = 0;
     heldPixelBox = IntRect();
+}
+
+/* Call this before a use that can change the pixels of `surface` */
+void BitmapPrivate::keepHeldPixels()
+{
+    if (heldPixelBox.w == 0 || heldSurface || hasContext())
+        return;
+
+    heldSurface = SDL_DuplicateSurface(surface);
+    surfaceDiffers = true;
 }
 
 void Bitmap::drawHeldText()
@@ -2950,7 +2974,7 @@ void Bitmap::clear()
     p->dropHeldText();
     /* Without a context, the clear leaves the texture as it is. */
     if (hasContext())
-        p->heldPixelBox = IntRect();
+        p->dropHeldPixels();
     
     GUARD_ANIMATED;
     
@@ -3135,6 +3159,8 @@ void Bitmap::setPixel(int x, int y, const Color &color)
 
     if (!p->holdPixel(x, y))
     {
+        p->uploadHeldPixels();
+
         if (p->isPaged())
         {
             int idx = p->pageGrid.pageIndexAt(x, y);
@@ -3312,7 +3338,7 @@ void Bitmap::uploadCPURect(int x, int y, int w, int h)
     if (x + w > bw) w = bw - x;
     if (y + h > bh) h = bh - y;
 
-    p->uploadSurfaceRect(IntRect(x, y, w, h));
+    p->uploadSurfaceRect(p->surface, IntRect(x, y, w, h));
     if (!hasContext())
         p->surfaceDiffers = true;
 
@@ -4278,16 +4304,13 @@ SDL_Surface *Bitmap::loadSurface() const
     if (p->megaSurface)
         return p->megaSurface;
 
+    if (hasHires() && p->selfHires->width() == width() && p->selfHires->height() == height())
+        return p->selfHires->loadSurface();
+
+    p->keepHeldPixels();
+
     if (hasHires())
     {
-        if (p->selfHires->width() == width() && p->selfHires->height() == height())
-            return p->selfHires->loadSurface();
-
-        /* Without a context, the held pixels are only in the surface */
-        p->uploadHeldPixels();
-        if (p->heldPixelBox.w != 0)
-            return p->surface;
-
         /* blt draws on the high-res copy only, so pixels read before can be old */
         if (!p->surface)
             p->allocSurface();
@@ -4296,6 +4319,7 @@ SDL_Surface *Bitmap::loadSurface() const
     }
     else if (!p->surface)
     {
+        p->uploadHeldPixels();
         p->allocSurface();
         p->readPixels(p->surface->pixels);
         p->surfaceDiffers = !hasContext();
@@ -4482,7 +4506,7 @@ int Bitmap::addFrame(Bitmap &source, int position)
         if (p->surface)
             SDL_FreeSurface(p->surface);
         p->surface = 0;
-        p->heldPixelBox = IntRect();
+        p->dropHeldPixels();
         p->blank = false;
         p->gl = TEXFBO();
     }
@@ -4687,6 +4711,7 @@ void Bitmap::assumeRubyGC()
 void Bitmap::releaseResources()
 {
     p->dropHeldText();
+    p->dropHeldPixels();
 
     loresDispCon.disconnect();
     if (p->selfLores && !p->selfLores->isDisposed() && p->selfLores->p && p->selfLores->p->selfHires == this)

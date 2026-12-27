@@ -300,17 +300,71 @@ check('set_pixel keeps its pixels when another thread uses the bitmap next') do 
   end
 end
 
-check('set_pixel keeps its pixel when another thread clears the bitmap next') do |kind|
+# The block gets the bitmap with its set_pixel changes already in the texture, and then without.
+def assert_same_after_upload(kind, label)
   uploaded, held = [true, false].map do |upload|
     EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
-      bitmap.get_pixel(0, 0)
-      bitmap.set_pixel(0, 0, GREEN)
-      copied_pixel(bitmap, [0, 0]) if upload
-      Thread.new { bitmap.clear }.join
-      copied_pixel(bitmap, [0, 0])
+      yield bitmap, proc { copied_pixel(bitmap, [0, 0]) if upload }
     end
   end
-  EngineTest.assert_equal(uploaded, held, 'the pixel that was set')
+  EngineTest.assert_equal(uploaded, held, label)
+end
+
+check('set_pixel keeps its pixel when another thread clears the bitmap next') do |kind|
+  assert_same_after_upload(kind, 'the pixel that was set') do |bitmap, upload|
+    bitmap.get_pixel(0, 0)
+    bitmap.set_pixel(0, 0, GREEN)
+    upload.call
+    Thread.new { bitmap.clear }.join
+    copied_pixel(bitmap, [0, 0])
+  end
+end
+
+check('set_pixel keeps the other pixels when another thread paints the bitmap next') do |kind|
+  points = [[0, 0], [1, 0], [8, 8], last_point(kind)]
+  assert_same_after_upload(kind, 'the set pixels and one between them') do |bitmap, upload|
+    bitmap.get_pixel(0, 0)
+    bitmap.set_pixel(0, 0, GREEN)
+    bitmap.set_pixel(*(last_point(kind) + [GREEN]))
+    upload.call
+    Thread.new { HM7::Native.apply_opacity(bitmap, 128) }.join
+    bitmap.set_pixel(1, 0, BLUE)
+    points.map { |point| copied_pixel(bitmap, point) }
+  end
+end
+
+check('set_pixel keeps the other pixels when another thread paints a bitmap with a high-res copy') do |kind|
+  assert_same_after_upload(kind, 'a pixel between the two') do |bitmap, upload|
+    EngineTest.bitmap(kind.width / 2, kind.height / 2, BLUE) do |hires|
+      bitmap.get_pixel(0, 0)
+      bitmap.hires = hires
+      bitmap.set_pixel(5, 5, GREEN)
+      upload.call
+      Thread.new { HM7::Native.apply_opacity(bitmap, 128) }.join
+      bitmap.set_pixel(0, 0, GREEN)
+      bitmap.set_pixel(*(last_point(kind) + [GREEN]))
+      bitmap.hires = nil
+      copied_pixel(bitmap, [8, 8])
+    end
+  end
+end
+
+check('another thread reads the high-res copy after set_pixel') do |kind|
+  assert_same_after_upload(kind, 'the picture that the thread made') do |bitmap, upload|
+    EngineTest.bitmap(kind.width / 2, kind.height / 2, BLUE) do |hires|
+      EngineTest.bitmap(8, 8) do |zoomed|
+        bitmap.get_pixel(0, 0)
+        bitmap.hires = hires
+        bitmap.get_pixel(0, 0)
+        zoomed.get_pixel(0, 0)
+        bitmap.set_pixel(0, 0, GREEN)
+        upload.call
+        Thread.new { HM7::Native.apply_zoom(zoomed, bitmap, 0) }.join
+        bitmap.hires = nil
+        zoomed.raw_data
+      end
+    end
+  end
 end
 
 def assert_set_pixel_keeps_others(bitmap, kind)
