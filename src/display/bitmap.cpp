@@ -1511,6 +1511,8 @@ void Bitmap::drawHeldText()
     
     Bitmap text(surf, nullptr, true);
     
+    /* set_pixel draws the held text first, so held pixels are always older */
+    p->uploadHeldPixels();
     p->self->stretchBlt(p->heldTextBox, text, p->heldTextBox, 255, false, &p->heldTextRects);
 }
 

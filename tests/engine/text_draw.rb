@@ -16,7 +16,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('text-draw', 21)
+EngineTest.suite('text-draw', 22)
 
 BACK = Color.new(40, 90, 200, 255)
 THIN = Color.new(200, 60, 30, 128)
@@ -265,6 +265,21 @@ def assert_changes_text(label, limit, &change)
     [texts, pictures, plain].each(&change)
     assert_other_pixels(plain.raw_data, texts.raw_data, "#{label} and a bitmap without text")
     assert_same_picture(pictures, texts, label, limit)
+  end
+end
+
+EngineTest.test('a text of another thread stays on top of the pixels set before it') do
+  with_bitmaps(drawn_bitmap, drawn_bitmap) do |expected, actual|
+    [expected, actual].each do |bitmap|
+      bitmap.get_pixel(0, 0)
+      bitmap.set_pixel(0, 0, COVER)
+      bitmap.set_pixel(WIDTH - 1, HEIGHT - 1, COVER)
+    end
+    before = expected.raw_data
+    expected.draw_text(4, 20, WIDTH, LINE, 'Earthquake')
+    assert_other_pixels(before, expected.raw_data, 'the text')
+    Thread.new { actual.draw_text(4, 20, WIDTH, LINE, 'Earthquake') }.join
+    assert_same_picture(expected, actual, 'the text of the other thread')
   end
 end
 
