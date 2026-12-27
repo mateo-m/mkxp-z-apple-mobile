@@ -16,7 +16,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('text-draw', 22)
+EngineTest.suite('text-draw', 23)
 
 BACK = Color.new(40, 90, 200, 255)
 THIN = Color.new(200, 60, 30, 128)
@@ -265,6 +265,17 @@ def assert_changes_text(label, limit, &change)
     [texts, pictures, plain].each(&change)
     assert_other_pixels(plain.raw_data, texts.raw_data, "#{label} and a bitmap without text")
     assert_same_picture(pictures, texts, label, limit)
+  end
+end
+
+EngineTest.test('a text on a new bitmap stays on top of the pixels set before it') do
+  with_bitmaps(cleared_bitmap, cleared_bitmap) do |bitmap, copy|
+    bitmap.set_pixel(0, 0, COVER)
+    bitmap.set_pixel(WIDTH - 1, HEIGHT - 1, COVER)
+    bitmap.draw_text(4, 20, WIDTH, LINE, 'Earthquake')
+    copy.blt(0, 0, bitmap, bitmap.rect)
+    count = text_pixels(copy, [0, 0, 0, 0])
+    EngineTest.assert(count > 100, "the copy has #{count} drawn pixels")
   end
 end
 

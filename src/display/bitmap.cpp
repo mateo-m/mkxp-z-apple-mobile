@@ -161,6 +161,12 @@ static void gif_bitmap_modified(void *bitmap)
 
 // --------------------
 
+/* A second Ruby thread has no GL context, and GL calls do nothing on it */
+static bool hasContext()
+{
+    return eglGetCurrentContext() != EGL_NO_CONTEXT;
+}
+
 struct BitmapPrivate
 {
     Bitmap *self;
@@ -626,8 +632,9 @@ struct BitmapPrivate
         drawOwnHeldText();
         uploadHeldPixels();
 
-        /* GLMeta::blitSource can read the texture of the high-res copy */
-        if (selfHires && !selfHires->isDisposed())
+        /* GLMeta::blitSource can read the texture of the high-res copy.
+         * Without a context, the draw would only drop the held text. */
+        if (selfHires && !selfHires->isDisposed() && hasContext())
         {
             selfHires->p->drawOwnHeldText();
             selfHires->p->uploadHeldPixels();
@@ -654,12 +661,6 @@ static const size_t heldMaxPixels = 2048 * 2048;
  * iPhone 13 Pro, a box of 300 000 pixels takes less time than one more draw,
  * and a box of 1 000 000 pixels takes more. */
 static const int heldTextMaxBoxPixels = 640 * 480;
-
-/* A second Ruby thread has no GL context, and GL calls do nothing on it */
-static bool hasContext()
-{
-    return eglGetCurrentContext() != EGL_NO_CONTEXT;
-}
 
 static IntRect boxAround(const IntRect &a, const IntRect &b)
 {
@@ -1443,10 +1444,6 @@ void BitmapPrivate::dropHeldText()
 
 bool BitmapPrivate::holdPixel(int x, int y)
 {
-    /* The surface of a bitmap with a high-res copy can be old */
-    if (selfHires)
-        return false;
-
     if (!surface && blank && !isPaged() && (size_t) gl.width * gl.height <= heldMaxPixels)
         allocSurface();
 

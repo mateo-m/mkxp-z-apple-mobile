@@ -21,7 +21,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('hires-pixel', 19)
+EngineTest.suite('hires-pixel', 20)
 
 SIZE = 32
 
@@ -220,6 +220,20 @@ EngineTest.test('add_frame takes the pixels that set_pixel wrote') do
     end
   ensure
     Graphics.smooth_scaling = smooth_scaling
+  end
+end
+
+EngineTest.test('a bitmap keeps its text when another thread uses it as a frame') do
+  EngineTest.bitmap(64, SIZE, RED) do |frame|
+    frame.draw_text(0, 0, 64, SIZE, 'Hey')
+    EngineTest.bitmap(64, SIZE) do |bitmap|
+      Thread.new { bitmap.add_frame(frame) }.join
+      EngineTest.bitmap(64, SIZE) do |copy|
+        copy.blt(0, 0, frame, frame.rect)
+        text = copy.raw_data.unpack('C*').each_slice(4).reject { |pixel| pixel == [255, 0, 0, 255] }
+        EngineTest.assert(text.size > 20, "the text has #{text.size} pixels")
+      end
+    end
   end
 end
 
