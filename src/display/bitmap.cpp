@@ -640,12 +640,6 @@ struct BitmapPrivate
             selfHires->p->uploadHeldPixels();
         }
     }
-
-    void dropHeld()
-    {
-        dropHeldText();
-        heldPixelBox = IntRect();
-    }
 };
 
 static BitmapPrivate *heldTextOwner = 0;
@@ -2953,7 +2947,10 @@ void Bitmap::radialBlur(int angle, int divisions)
 void Bitmap::clear()
 {
     guardDisposed();
-    p->dropHeld();
+    p->dropHeldText();
+    /* Without a context, the clear leaves the texture as it is. */
+    if (hasContext())
+        p->heldPixelBox = IntRect();
     
     GUARD_ANIMATED;
     
@@ -4689,7 +4686,7 @@ void Bitmap::assumeRubyGC()
 
 void Bitmap::releaseResources()
 {
-    p->dropHeld();
+    p->dropHeldText();
 
     loresDispCon.disconnect();
     if (p->selfLores && !p->selfLores->isDisposed() && p->selfLores->p && p->selfLores->p->selfHires == this)

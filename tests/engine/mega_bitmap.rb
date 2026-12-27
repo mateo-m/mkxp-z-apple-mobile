@@ -300,6 +300,19 @@ check('set_pixel keeps its pixels when another thread uses the bitmap next') do 
   end
 end
 
+check('set_pixel keeps its pixel when another thread clears the bitmap next') do |kind|
+  uploaded, held = [true, false].map do |upload|
+    EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+      bitmap.get_pixel(0, 0)
+      bitmap.set_pixel(0, 0, GREEN)
+      copied_pixel(bitmap, [0, 0]) if upload
+      Thread.new { bitmap.clear }.join
+      copied_pixel(bitmap, [0, 0])
+    end
+  end
+  EngineTest.assert_equal(uploaded, held, 'the pixel that was set')
+end
+
 def assert_set_pixel_keeps_others(bitmap, kind)
   last = last_point(kind)
   before = copied_pixel(bitmap, [8, 8])
