@@ -287,7 +287,8 @@ struct BitmapPrivate
         animation.fps = 0;
         animation.lastFrame = 0;
         
-        prepareCon = shState->prepareDraw.connect(&BitmapPrivate::prepare, this);
+        /* The slots of the other groups read bitmap textures */
+        prepareCon = shState->prepareDraw.connect(&BitmapPrivate::prepare, this, -1);
         
         font = &shState->defaultFont();
         pixman_region32_init(&tainted);
@@ -429,6 +430,8 @@ struct BitmapPrivate
     
     void prepare()
     {
+        uploadHeldPixels();
+
         if (!animation.enabled || !animation.playing) return;
         
         animation.updateTimer();
@@ -439,6 +442,7 @@ struct BitmapPrivate
         surface = SDL_CreateRGBSurface(0, totalWidth(), totalHeight(), format->BitsPerPixel,
                                        format->Rmask, format->Gmask,
                                        format->Bmask, format->Amask);
+        SDL_SetSurfaceBlendMode(surface, SDL_BLENDMODE_NONE);
     }
     
     void clearTaintedArea()
@@ -607,7 +611,6 @@ struct BitmapPrivate
     bool holdPixel(int x, int y);
     void uploadSurfaceRect(const IntRect &rect);
     void uploadHeldPixels();
-    void dropHeldPixels();
 
     void drawOwnHeld()
     {
@@ -618,11 +621,9 @@ struct BitmapPrivate
     void dropHeld()
     {
         dropHeldText();
-        dropHeldPixels();
+        heldPixelBox = IntRect();
     }
 };
-
-static std::vector<BitmapPrivate*> heldPixelOwners;
 
 static BitmapPrivate *heldTextOwner = 0;
 
@@ -1423,7 +1424,7 @@ bool BitmapPrivate::holdPixel(int x, int y)
     if (selfHires)
         return false;
 
-    if (!surface && blank && !isPaged() && !pixman_region32_not_empty(&tainted))
+    if (!surface && blank && !isPaged())
         allocSurface();
 
     if (!surface)
@@ -1431,14 +1432,7 @@ bool BitmapPrivate::holdPixel(int x, int y)
 
     const IntRect pixel(x, y, 1, 1);
 
-    if (heldPixelBox.w > 0)
-    {
-        heldPixelBox = boxAround(heldPixelBox, pixel);
-        return true;
-    }
-
-    heldPixelBox = pixel;
-    heldPixelOwners.push_back(this);
+    heldPixelBox = heldPixelBox.w == 0 ? pixel : boxAround(heldPixelBox, pixel);
     return true;
 }
 
@@ -1477,22 +1471,7 @@ void BitmapPrivate::uploadHeldPixels()
         return;
 
     uploadSurfaceRect(heldPixelBox);
-    dropHeldPixels();
-}
-
-void BitmapPrivate::dropHeldPixels()
-{
-    if (heldPixelBox.w == 0)
-        return;
-
     heldPixelBox = IntRect();
-    heldPixelOwners.erase(std::find(heldPixelOwners.begin(), heldPixelOwners.end(), this));
-}
-
-void Bitmap::uploadHeldPixels()
-{
-    while (!heldPixelOwners.empty())
-        heldPixelOwners.back()->uploadHeldPixels();
 }
 
 void Bitmap::drawHeldText()
@@ -4472,14 +4451,13 @@ int Bitmap::addFrame(Bitmap &source, int position)
         if (p->surface)
             SDL_FreeSurface(p->surface);
         p->surface = 0;
+        p->blank = false;
         p->gl = TEXFBO();
     }
     
     if (source.surface()) {
         TEX::bind(newframe.tex);
         TEX::uploadImage(source.width(), source.height(), source.surface()->pixels, GL_RGBA);
-        SDL_FreeSurface(p->surface);
-        p->surface = 0;
     }
     else {
         GLMeta::blitBegin(newframe, false, SameScale);

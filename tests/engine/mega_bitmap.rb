@@ -260,6 +260,11 @@ check('add_frame takes bitmaps that set_pixel wrote to') do |kind|
         bitmap.add_frame(frame)
         assert_frame_pixel(bitmap, 0, RED_PIXEL)
         assert_frame_pixel(bitmap, 1, GREEN_PIXEL)
+        bitmap.remove_frame(0)
+        bitmap.set_pixel(1, 0, BLUE)
+        bitmap.set_pixel(3, 0, BLUE)
+        assert_copied_pixel(bitmap, [0, 0], GREEN_PIXEL, 'the pixel of the frame that stays')
+        assert_copied_pixel(bitmap, [1, 0], BLUE_PIXEL, 'the pixel set after remove_frame')
       end
     end
   end
@@ -272,10 +277,9 @@ def each_point_ms(bitmap)
   (Time.now - start) * 1000
 end
 
-# The trainer battles of Pokemon Xenoverse recolor a picture of the size
-# of the screen with set_pixel. The time is not the same on each computer,
-# so the check compares it with the time of get_pixel.
-check('set_pixel on each pixel takes a few times as long as get_pixel') do |kind|
+# The time is not the same on each computer, so the check compares it with
+# the time of get_pixel.
+check('set_pixel on each pixel takes less than 8 times as long as get_pixel') do |kind|
   EngineTest.bitmap(kind.width, kind.height, GREEN) do |bitmap|
     read_ms = []
     write_ms = []

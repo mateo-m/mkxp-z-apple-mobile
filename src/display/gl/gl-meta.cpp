@@ -57,13 +57,7 @@ void subRectImageUpload(GLint srcW, GLint srcX, GLint srcY,
 		                                        form->Rmask, form->Gmask, form->Bmask, form->Amask);
 		SDL_Rect srcRect = { srcX, srcY, dstW, dstH };
 
-		/* A surface with an alpha channel blends by default, which changes
-		 * the color of each pixel that is not opaque */
-		SDL_BlendMode blendMode;
-		SDL_GetSurfaceBlendMode(src, &blendMode);
-		SDL_SetSurfaceBlendMode(src, SDL_BLENDMODE_NONE);
 		SDL_BlitSurface(src, &srcRect, tmp, 0);
-		SDL_SetSurfaceBlendMode(src, blendMode);
 
 		TEX::uploadSubImage(dstX, dstY, dstW, dstH, tmp->pixels, format);
 

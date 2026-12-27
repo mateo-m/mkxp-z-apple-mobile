@@ -156,7 +156,6 @@ public:
         
         /* The slots of prepareDraw read bitmap textures */
         Bitmap::drawHeldText();
-        Bitmap::uploadHeldPixels();
         shState->prepareDraw();
         
         pp.startRender();
