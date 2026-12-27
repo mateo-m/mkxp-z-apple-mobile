@@ -616,6 +616,10 @@ struct BitmapPrivate
     {
         drawOwnHeldText();
         uploadHeldPixels();
+
+        /* GLMeta::blitSource can read the texture of the high-res copy */
+        if (selfHires)
+            selfHires->p->drawOwnHeld();
     }
 
     void dropHeld()
@@ -631,7 +635,8 @@ static BitmapPrivate *heldTextOwner = 0;
  * owner. Each pixel is zero while no bitmap holds text. */
 static std::vector<uint32_t> heldTextPixels;
 
-static const size_t heldTextMaxPixels = 2048 * 2048;
+/* The most pixels of a bitmap that gets a CPU copy for its held changes */
+static const size_t heldMaxPixels = 2048 * 2048;
 
 /* A draw of the held texts copies and uploads the box around them. On an
  * iPhone 13 Pro, a box of 300 000 pixels takes less time than one more draw,
@@ -1363,7 +1368,7 @@ bool BitmapPrivate::holdText(const SDL_Surface *text, IntRect textRect, IntRect 
      * text, because a held text counts as drawn pixels. Without
      * GL_EXT_unpack_subimage, an upload of the box sends the whole
      * heldTextPixels. */
-    if (!::gl.unpack_subimage || (size_t) gl.width * gl.height > heldTextMaxPixels ||
+    if (!::gl.unpack_subimage || (size_t) gl.width * gl.height > heldMaxPixels ||
         !touchesTaintedArea(destRect))
         return false;
     
@@ -1424,7 +1429,7 @@ bool BitmapPrivate::holdPixel(int x, int y)
     if (selfHires)
         return false;
 
-    if (!surface && blank && !isPaged())
+    if (!surface && blank && !isPaged() && (size_t) gl.width * gl.height <= heldMaxPixels)
         allocSurface();
 
     if (!surface)

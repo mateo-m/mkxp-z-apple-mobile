@@ -207,6 +207,8 @@ public:
 	static void drawHeldText();
 
 private:
+	friend struct BitmapPrivate;
+
 	void stretchBlt(IntRect destRect,
 	                const Bitmap &source, IntRect sourceRect,
 	                int opacity, bool smooth,

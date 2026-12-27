@@ -243,6 +243,14 @@ check('set_pixel keeps the color of a pixel that is not opaque') do |kind|
   end
 end
 
+def assert_set_pixel_keeps_frame(bitmap, frame)
+  bitmap.add_frame(frame)
+  bitmap.remove_frame(0)
+  bitmap.set_pixel(1, 0, BLUE)
+  bitmap.set_pixel(3, 0, BLUE)
+  assert_copied_pixel(bitmap, [2, 0], RED_PIXEL, 'the pixel between them')
+end
+
 def assert_frame_pixel(bitmap, frame, expected)
   EngineTest.owning(bitmap.snap_to_bitmap(frame)) do |copy|
     EngineTest.assert_pixel(copy, [0, 0], expected, "frame #{frame}")
@@ -265,6 +273,29 @@ check('add_frame takes bitmaps that set_pixel wrote to') do |kind|
         bitmap.set_pixel(3, 0, BLUE)
         assert_copied_pixel(bitmap, [0, 0], GREEN_PIXEL, 'the pixel of the frame that stays')
         assert_copied_pixel(bitmap, [1, 0], BLUE_PIXEL, 'the pixel set after remove_frame')
+        frame.fill_rect(frame.rect, RED)
+        EngineTest.bitmap(kind.width, kind.height) { |empty| assert_set_pixel_keeps_frame(empty, frame) }
+      end
+    end
+  end
+end
+
+# The tilemap copies its tileset when it prepares a draw. It is older than
+# the tileset, so its slot is before the slot of the tileset.
+check('a tilemap shows the pixels that set_pixel wrote to its tileset') do |kind|
+  EngineTest.owning(Tilemap.new) do |tilemap|
+    EngineTest.bitmap(256, kind.paged ? PAGE_LIMIT + 64 : 32, RED) do |tileset|
+      tileset.get_pixel(0, 0)
+      tilemap.tileset = tileset
+      map_data = Table.new(4, 4, 3)
+      map_data[0, 0, 0] = 384
+      tilemap.map_data = map_data
+      tilemap.priorities = Table.new(392)
+      Graphics.update
+      tileset.set_pixel(16, 16, GREEN)
+      EngineTest.owning(Graphics.snap_to_bitmap) do |screen|
+        EngineTest.assert_pixel(screen, [16, 16], GREEN_PIXEL, 'the pixel on the screen')
+        EngineTest.assert_pixel(screen, [17, 16], RED_PIXEL, 'its neighbour')
       end
     end
   end
