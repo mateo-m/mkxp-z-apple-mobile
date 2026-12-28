@@ -21,7 +21,7 @@ unless defined?(EngineTest)
   eval(File.read(harness_path), TOPLEVEL_BINDING, harness_path) # rubocop:disable Security/Eval
 end
 
-EngineTest.suite('hires-pixel', 18)
+EngineTest.suite('hires-pixel', 20)
 
 SIZE = 32
 
@@ -200,6 +200,39 @@ EngineTest.test('a clone has what blt drew') do
     EngineTest.owning(bitmap.clone) do |copy|
       EngineTest.assert_equal([255, 0, 0, 255], raw_pixel(copy, 5, 5), 'raw pixel 5, 5')
       EngineTest.assert_pixel(copy, [5, 5], [255, 0, 0, 255], 'pixel 5, 5')
+    end
+  end
+end
+
+# With this smoothing, a frame comes from the texture of the high-res copy.
+EngineTest.test('add_frame takes the pixels that set_pixel wrote') do
+  smooth_scaling = Graphics.smooth_scaling
+  begin
+    Graphics.smooth_scaling = 2
+    EngineTest.bitmap(SIZE, SIZE) do |bitmap|
+      EngineTest.bitmap(SIZE, SIZE) do |frame|
+        SIZE.times { |y| SIZE.times { |x| frame.set_pixel(x, y, RED) } }
+        bitmap.add_frame(frame)
+      end
+      EngineTest.owning(bitmap.snap_to_bitmap(1)) do |copy|
+        EngineTest.assert_pixel(copy, [5, 5], [255, 0, 0, 255], 'pixel 5, 5')
+      end
+    end
+  ensure
+    Graphics.smooth_scaling = smooth_scaling
+  end
+end
+
+EngineTest.test('a bitmap keeps its text when another thread uses it as a frame') do
+  EngineTest.bitmap(64, SIZE, RED) do |frame|
+    frame.draw_text(0, 0, 64, SIZE, 'Hey')
+    EngineTest.bitmap(64, SIZE) do |bitmap|
+      Thread.new { bitmap.add_frame(frame) }.join
+      EngineTest.bitmap(64, SIZE) do |copy|
+        copy.blt(0, 0, frame, frame.rect)
+        text = copy.raw_data.unpack('C*').each_slice(4).reject { |pixel| pixel == [255, 0, 0, 255] }
+        EngineTest.assert(text.size > 20, "the text has #{text.size} pixels")
+      end
     end
   end
 end

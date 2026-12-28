@@ -137,6 +137,373 @@ check('set_pixel and get_pixel agree') do |kind|
   end
 end
 
+# The engine keeps the pixels of set_pixel on the CPU and sends them to
+# the texture before the next use of the bitmap. These checks read a copy
+# that the GPU made, because get_pixel reads the CPU.
+def copied_pixel(bitmap, point)
+  EngineTest.bitmap(1, 1) do |copy|
+    copy.blt(0, 0, bitmap, Rect.new(point[0], point[1], 1, 1))
+    EngineTest.pixel(copy, [0, 0])
+  end
+end
+
+def assert_copied_pixel(bitmap, point, expected, label)
+  EngineTest.assert_equal(expected, copied_pixel(bitmap, point), label)
+end
+
+check('blt copies the pixels that set_pixel wrote') do |kind|
+  last = last_point(kind)
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    bitmap.get_pixel(0, 0)
+    bitmap.set_pixel(0, 0, GREEN)
+    bitmap.set_pixel(last[0], last[1], BLUE)
+    assert_copied_pixel(bitmap, [0, 0], GREEN_PIXEL, 'first pixel')
+    assert_copied_pixel(bitmap, last, BLUE_PIXEL, 'last pixel')
+    assert_copied_pixel(bitmap, [1, 1], RED_PIXEL, 'a pixel between them')
+  end
+end
+
+check('set_pixel on a new bitmap leaves the other pixels clear') do |kind|
+  last = last_point(kind)
+  EngineTest.bitmap(kind.width, kind.height) do |bitmap|
+    bitmap.set_pixel(0, 0, GREEN)
+    bitmap.set_pixel(last[0], last[1], BLUE)
+    assert_copied_pixel(bitmap, [0, 0], GREEN_PIXEL, 'first pixel')
+    assert_copied_pixel(bitmap, last, BLUE_PIXEL, 'last pixel')
+    assert_copied_pixel(bitmap, [1, 1], CLEAR_PIXEL, 'a pixel between them')
+    EngineTest.assert_pixel(bitmap, [1, 1], CLEAR_PIXEL, 'the same pixel with get_pixel')
+  end
+end
+
+check('set_pixel keeps what an earlier call drew on a new bitmap') do |kind|
+  EngineTest.bitmap(kind.width, kind.height) do |bitmap|
+    EngineTest.bitmap(16, 16, RED) { |source| bitmap.blt(4, 4, source, source.rect) }
+    bitmap.set_pixel(0, 0, GREEN)
+    assert_copied_pixel(bitmap, [4, 4], RED_PIXEL, 'the pixel that blt drew')
+    assert_copied_pixel(bitmap, [0, 0], GREEN_PIXEL, 'the pixel that was set')
+  end
+end
+
+check('set_pixel keeps its place between the calls around it') do |kind|
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    bitmap.get_pixel(0, 0)
+    [4, 12, 20].each { |x| bitmap.set_pixel(x, 4, GREEN) }
+    bitmap.fill_rect(8, 0, 8, 8, BLUE)
+    bitmap.set_pixel(13, 4, GREEN)
+    assert_copied_pixel(bitmap, [4, 4], GREEN_PIXEL, 'the pixel before the fill')
+    assert_copied_pixel(bitmap, [12, 4], BLUE_PIXEL, 'the pixel under the fill')
+    assert_copied_pixel(bitmap, [13, 4], GREEN_PIXEL, 'the pixel after the fill')
+    bitmap.get_pixel(0, 0)
+    bitmap.set_pixel(4, 4, WHITE)
+    bitmap.clear
+    assert_copied_pixel(bitmap, [4, 4], CLEAR_PIXEL, 'the pixel before the clear')
+  end
+end
+
+check('draw_text keeps the pixels that set_pixel wrote') do |kind|
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    bitmap.get_pixel(0, 0)
+    bitmap.set_pixel(2, 2, GREEN)
+    bitmap.draw_text(0, 0, 60, 28, '      i')
+    assert_copied_pixel(bitmap, [2, 2], GREEN_PIXEL, 'the pixel under the text')
+  end
+end
+
+check('a copy and raw_data have the pixels that set_pixel wrote') do |kind|
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    bitmap.get_pixel(0, 0)
+    bitmap.set_pixel(3, 0, GREEN)
+    EngineTest.owning(bitmap.clone) do |copy|
+      EngineTest.assert_pixel(copy, [3, 0], GREEN_PIXEL, 'the pixel of the copy')
+    end
+    bitmap.set_pixel(3, 0, BLUE)
+    EngineTest.assert_equal(BLUE_PIXEL, bitmap.raw_data[12, 4].unpack('C*'), 'the pixel of raw_data')
+  end
+end
+
+check('the screen shows the pixels that set_pixel wrote') do |kind|
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    bitmap.get_pixel(0, 0)
+    EngineTest.owning(Sprite.new) do |sprite|
+      sprite.z = 99_999
+      sprite.bitmap = bitmap
+      Graphics.update
+      bitmap.set_pixel(5, 5, GREEN)
+      EngineTest.owning(Graphics.snap_to_bitmap) do |screen|
+        EngineTest.assert_pixel(screen, [5, 5], GREEN_PIXEL, 'the pixel on the screen')
+        EngineTest.assert_pixel(screen, [6, 5], RED_PIXEL, 'its neighbour')
+      end
+    end
+  end
+end
+
+check('set_pixel keeps the color of a pixel that is not opaque') do |kind|
+  EngineTest.bitmap(kind.width, kind.height) do |bitmap|
+    bitmap.set_pixel(3, 3, Color.new(200, 100, 50, 128))
+    bitmap.set_pixel(4, 3, Color.new(200, 100, 50, 0))
+    EngineTest.owning(bitmap.clone) do |copy|
+      EngineTest.assert_pixel(copy, [3, 3], [200, 100, 50, 128], 'the half transparent pixel')
+      EngineTest.assert_pixel(copy, [4, 3], [200, 100, 50, 0], 'the transparent pixel')
+    end
+  end
+end
+
+def assert_set_pixel_keeps_frame(bitmap, frame)
+  bitmap.add_frame(frame)
+  bitmap.remove_frame(0)
+  bitmap.set_pixel(1, 0, BLUE)
+  bitmap.set_pixel(3, 0, BLUE)
+  assert_copied_pixel(bitmap, [2, 0], RED_PIXEL, 'the pixel between them')
+end
+
+def assert_frame_pixel(bitmap, frame, expected)
+  EngineTest.owning(bitmap.snap_to_bitmap(frame)) do |copy|
+    EngineTest.assert_pixel(copy, [0, 0], expected, "frame #{frame}")
+  end
+end
+
+check('add_frame takes bitmaps that set_pixel wrote to') do |kind|
+  EngineTest.bitmap(kind.width, kind.height) do |bitmap|
+    bitmap.set_pixel(0, 0, RED)
+    EngineTest.bitmap(kind.width, kind.height) do |frame|
+      frame.set_pixel(0, 0, GREEN)
+      if kind.paged
+        EngineTest.assert_raises('larger than the texture limit', 'add_frame') { bitmap.add_frame(frame) }
+      else
+        bitmap.add_frame(frame)
+        assert_frame_pixel(bitmap, 0, RED_PIXEL)
+        assert_frame_pixel(bitmap, 1, GREEN_PIXEL)
+        bitmap.remove_frame(0)
+        bitmap.set_pixel(1, 0, BLUE)
+        bitmap.set_pixel(3, 0, BLUE)
+        assert_copied_pixel(bitmap, [0, 0], GREEN_PIXEL, 'the pixel of the frame that stays')
+        assert_copied_pixel(bitmap, [1, 0], BLUE_PIXEL, 'the pixel set after remove_frame')
+        frame.fill_rect(frame.rect, RED)
+        EngineTest.bitmap(kind.width, kind.height) { |empty| assert_set_pixel_keeps_frame(empty, frame) }
+      end
+    end
+  end
+end
+
+check('set_pixel keeps its pixels when another thread uses the bitmap next') do |kind|
+  uses = [
+    proc(&:raw_data),
+    proc { |bitmap| bitmap.fill_rect(8, 8, 1, 1, BLUE) }
+  ]
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    uses.each_with_index do |use, x|
+      bitmap.get_pixel(0, 0)
+      bitmap.set_pixel(x, 0, GREEN)
+      Thread.new { use.call(bitmap) }.join
+      assert_copied_pixel(bitmap, [x, 0], GREEN_PIXEL, "the pixel before use #{x}")
+    end
+  end
+end
+
+# The block gets the bitmap with its set_pixel changes already in the texture, and then without.
+def assert_same_after_upload(kind, label)
+  uploaded, held = [true, false].map do |upload|
+    EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+      yield bitmap, proc { copied_pixel(bitmap, [0, 0]) if upload }
+    end
+  end
+  EngineTest.assert_equal(uploaded, held, label)
+end
+
+check('set_pixel keeps its pixel when another thread clears the bitmap next') do |kind|
+  assert_same_after_upload(kind, 'the pixel that was set') do |bitmap, upload|
+    bitmap.get_pixel(0, 0)
+    bitmap.set_pixel(0, 0, GREEN)
+    upload.call
+    Thread.new { bitmap.clear }.join
+    copied_pixel(bitmap, [0, 0])
+  end
+end
+
+check('set_pixel keeps the other pixels when another thread paints the bitmap next') do |kind|
+  points = [[0, 0], [1, 0], [8, 8], last_point(kind)]
+  assert_same_after_upload(kind, 'the set pixels and one between them') do |bitmap, upload|
+    bitmap.get_pixel(0, 0)
+    bitmap.set_pixel(0, 0, Color.new(200, 100, 50, 128))
+    bitmap.set_pixel(*(last_point(kind) + [GREEN]))
+    upload.call
+    Thread.new { HM7::Native.apply_opacity(bitmap, 128) }.join
+    bitmap.set_pixel(1, 0, BLUE)
+    points.map { |point| copied_pixel(bitmap, point) }
+  end
+end
+
+check('set_pixel keeps the other pixels when another thread paints a bitmap with a high-res copy') do |kind|
+  assert_same_after_upload(kind, 'a pixel between the two') do |bitmap, upload|
+    EngineTest.bitmap(kind.width / 2, kind.height / 2, BLUE) do |hires|
+      bitmap.get_pixel(0, 0)
+      bitmap.hires = hires
+      bitmap.set_pixel(5, 5, GREEN)
+      upload.call
+      Thread.new { HM7::Native.apply_opacity(bitmap, 128) }.join
+      bitmap.set_pixel(0, 0, GREEN)
+      bitmap.set_pixel(*(last_point(kind) + [GREEN]))
+      bitmap.hires = nil
+      copied_pixel(bitmap, [8, 8])
+    end
+  end
+end
+
+check('another thread reads the high-res copy after set_pixel') do |kind|
+  assert_same_after_upload(kind, 'the picture that the thread made') do |bitmap, upload|
+    EngineTest.bitmap(kind.width / 2, kind.height / 2, BLUE) do |hires|
+      EngineTest.bitmap(8, 8) do |zoomed|
+        bitmap.get_pixel(0, 0)
+        bitmap.hires = hires
+        bitmap.get_pixel(0, 0)
+        zoomed.get_pixel(0, 0)
+        bitmap.set_pixel(0, 0, GREEN)
+        upload.call
+        Thread.new { HM7::Native.apply_zoom(zoomed, bitmap, 0) }.join
+        bitmap.hires = nil
+        zoomed.raw_data
+      end
+    end
+  end
+end
+
+check('get_pixel gives what set_pixel wrote when another thread read and drew in between') do |kind|
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    bitmap.get_pixel(0, 0)
+    bitmap.set_pixel(5, 5, GREEN)
+    Thread.new do
+      HM7::Native.apply_opacity(bitmap, 255)
+      bitmap.fill_rect(20, 20, 1, 1, BLUE)
+    end.join
+    EngineTest.assert_pixel(bitmap, [5, 5], GREEN_PIXEL, 'the pixel that was set')
+  end
+end
+
+# Graphics.update uploads the pixels while the thread reads them.
+check('a thread that reads during Graphics.update brings no old pixels back') do |kind|
+  EngineTest.bitmap(kind.width, 480) do |bitmap|
+    EngineTest.bitmap(8, 8) do |zoomed|
+      20.times do
+        bitmap.fill_rect(bitmap.rect, RED)
+        bitmap.get_pixel(0, 0)
+        bitmap.set_pixel(0, 0, GREEN)
+        reader = Thread.new { HM7::Native.apply_zoom(zoomed, bitmap, 0) }
+        Graphics.update
+        reader.join
+        bitmap.fill_rect(bitmap.rect, BLUE)
+        bitmap.get_pixel(0, 0)
+        bitmap.set_pixel(0, 0, GREEN)
+        bitmap.set_pixel(bitmap.width - 1, bitmap.height - 1, GREEN)
+        assert_copied_pixel(bitmap, [8, 8], BLUE_PIXEL, 'a pixel between the two')
+      end
+    end
+  end
+end
+
+def assert_set_pixel_keeps_others(bitmap, kind)
+  last = last_point(kind)
+  before = copied_pixel(bitmap, [8, 8])
+  bitmap.set_pixel(0, 0, GREEN)
+  bitmap.set_pixel(last[0], last[1], GREEN)
+  assert_copied_pixel(bitmap, [0, 0], GREEN_PIXEL, 'the pixel that was set')
+  assert_copied_pixel(bitmap, [8, 8], before, 'a pixel between the two')
+end
+
+# Only on Ruby 1.8 does another thread change the texture: its threads share one OS thread.
+check('set_pixel keeps the other pixels when another thread read or cleared the bitmap before') do |kind|
+  uses = [proc { |bitmap| bitmap.get_pixel(0, 0) }, proc(&:clear)]
+  uses.each do |use|
+    EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+      Thread.new { use.call(bitmap) }.join
+      assert_set_pixel_keeps_others(bitmap, kind)
+    end
+  end
+end
+
+check('set_pixel keeps the other pixels when another thread painted the bitmap before') do |kind|
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    bitmap.get_pixel(0, 0)
+    Thread.new { HM7::Native.apply_opacity(bitmap, 128) }.join
+    assert_set_pixel_keeps_others(bitmap, kind)
+  end
+end
+
+check('set_pixel keeps its pixels when another thread reads a bitmap with a high-res copy') do |kind|
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    EngineTest.bitmap(kind.width / 2, kind.height / 2, BLUE) do |hires|
+      bitmap.get_pixel(0, 0)
+      bitmap.hires = hires
+      bitmap.set_pixel(0, 0, GREEN)
+      EngineTest.bitmap(8, 8) do |zoomed|
+        Thread.new { HM7::Native.apply_zoom(zoomed, bitmap, 0) }.join
+      end
+      bitmap.hires = nil
+      assert_copied_pixel(bitmap, [0, 0], GREEN_PIXEL, 'the pixel that was set')
+    end
+  end
+end
+
+check('set_pixel keeps the other pixels when the bitmap had a high-res copy before') do |kind|
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    EngineTest.bitmap(kind.width / 2, kind.height / 2, BLUE) do |hires|
+      bitmap.hires = hires
+      EngineTest.bitmap(8, 8) { |zoomed| HM7::Native.apply_zoom(zoomed, bitmap, 0) }
+      bitmap.hires = nil
+      assert_set_pixel_keeps_others(bitmap, kind)
+    end
+  end
+end
+
+# The tilemap copies its tileset when it prepares a draw. It is older than
+# the tileset, so in the same signal group its slot would run first.
+check('a tilemap shows the pixels that set_pixel wrote to its tileset') do |kind|
+  EngineTest.owning(Tilemap.new) do |tilemap|
+    EngineTest.bitmap(256, kind.paged ? PAGE_LIMIT + 64 : 32, RED) do |tileset|
+      tileset.get_pixel(0, 0)
+      tilemap.tileset = tileset
+      map_data = Table.new(4, 4, 3)
+      map_data[0, 0, 0] = 384
+      tilemap.map_data = map_data
+      tilemap.priorities = Table.new(392)
+      Graphics.update
+      tileset.set_pixel(16, 16, GREEN)
+      EngineTest.owning(Graphics.snap_to_bitmap) do |screen|
+        EngineTest.assert_pixel(screen, [16, 16], GREEN_PIXEL, 'the pixel on the screen')
+        EngineTest.assert_pixel(screen, [17, 16], RED_PIXEL, 'its neighbour')
+      end
+    end
+  end
+end
+
+def each_point_ms(bitmap)
+  start = Time.now
+  bitmap.height.times { |y| bitmap.width.times { |x| yield x, y } }
+  assert_copied_pixel(bitmap, [0, 0], GREEN_PIXEL, 'first pixel')
+  (Time.now - start) * 1000
+end
+
+# The time is not the same on each computer, so the check compares it with
+# the time of get_pixel.
+check('set_pixel on each pixel takes less than 8 times as long as get_pixel') do |kind|
+  EngineTest.bitmap(kind.width, kind.height, GREEN) do |bitmap|
+    read_ms = []
+    write_ms = []
+    5.times do
+      bitmap.get_pixel(0, 0)
+      read_ms << each_point_ms(bitmap) { |x, y| bitmap.get_pixel(x, y) }
+      bitmap.set_pixel(0, 0, GREEN)
+      Thread.new { bitmap.get_pixel(0, 0) }.join
+      write_ms << each_point_ms(bitmap) { |x, y| bitmap.set_pixel(x, y, GREEN) }
+    end
+    read = format('%.1f', read_ms.min)
+    write = format('%.1f', write_ms.min)
+    EngineTest.info("#{kind.label}_get_pixel_ms", read)
+    EngineTest.info("#{kind.label}_set_pixel_ms", write)
+    EngineTest.assert(write_ms.min < read_ms.min * 8,
+                      "#{write} ms for set_pixel, and #{read} ms for get_pixel")
+  end
+end
+
 check('raw_data has four bytes per pixel') do |kind|
   EngineTest.bitmap(kind.width, kind.height) do |bitmap|
     expected = kind.width * kind.height * 4
