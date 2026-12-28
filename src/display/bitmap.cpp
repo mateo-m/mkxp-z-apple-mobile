@@ -1506,7 +1506,10 @@ void BitmapPrivate::dropHeldPixels()
 /* Call this before a use that can change the pixels of `surface` */
 void BitmapPrivate::keepHeldPixels()
 {
-    if (hasContext())
+    /* Test the box before the lock, because Graphics.update holds the lock for
+     * most of a frame. No other thread can fill the box now: set_pixel needs
+     * the GVL. */
+    if (hasContext() || heldPixelBox.w == 0)
         return;
 
     /* The HM7 calls do not take the lock, and Graphics.update can upload the
@@ -1515,6 +1518,7 @@ void BitmapPrivate::keepHeldPixels()
     if (heldPixelBox.w != 0 && !heldSurface)
     {
         heldSurface = SDL_DuplicateSurface(surface);
+        SDL_SetSurfaceBlendMode(heldSurface, SDL_BLENDMODE_NONE);
         surfaceDiffers = true;
     }
     GFX_UNLOCK;

@@ -324,7 +324,7 @@ check('set_pixel keeps the other pixels when another thread paints the bitmap ne
   points = [[0, 0], [1, 0], [8, 8], last_point(kind)]
   assert_same_after_upload(kind, 'the set pixels and one between them') do |bitmap, upload|
     bitmap.get_pixel(0, 0)
-    bitmap.set_pixel(0, 0, GREEN)
+    bitmap.set_pixel(0, 0, Color.new(200, 100, 50, 128))
     bitmap.set_pixel(*(last_point(kind) + [GREEN]))
     upload.call
     Thread.new { HM7::Native.apply_opacity(bitmap, 128) }.join
