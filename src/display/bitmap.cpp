@@ -1506,11 +1506,18 @@ void BitmapPrivate::dropHeldPixels()
 /* Call this before a use that can change the pixels of `surface` */
 void BitmapPrivate::keepHeldPixels()
 {
-    if (heldPixelBox.w == 0 || heldSurface || hasContext())
+    if (hasContext())
         return;
 
-    heldSurface = SDL_DuplicateSurface(surface);
-    surfaceDiffers = true;
+    /* The HM7 calls do not take the lock, and Graphics.update can upload the
+     * held pixels at the same time. */
+    GFX_LOCK;
+    if (heldPixelBox.w != 0 && !heldSurface)
+    {
+        heldSurface = SDL_DuplicateSurface(surface);
+        surfaceDiffers = true;
+    }
+    GFX_UNLOCK;
 }
 
 void Bitmap::drawHeldText()
@@ -3100,12 +3107,12 @@ Color Bitmap::getPixel(int x, int y) const
         Debug() << "GAME BUG: Game is calling getPixel on low-res Bitmap; you may want to patch the game to improve graphics quality.";
 
         const Vec2i hiresSize(p->selfHires->width(), p->selfHires->height());
-        const SDL_Surface *surf = p->selfHires->loadSurface();
+        const SDL_Surface *surf = p->selfHires->readSurface();
         return averagePixels((const uint8_t *)surf->pixels, hiresSize.x,
                              blockAt(x, y, Vec2i(width(), height()), hiresSize));
     }
 
-    uint32_t pixel = getPixelAt(loadSurface(), p->format, x, y);
+    uint32_t pixel = getPixelAt(readSurface(), p->format, x, y);
     
     return Color((pixel >> p->format->Rshift) & 0xFF,
                  (pixel >> p->format->Gshift) & 0xFF,
@@ -3202,7 +3209,7 @@ bool Bitmap::getRaw(void *output, int output_size) const
             return p->selfHires->getRaw(output, output_size);
 
         Debug() << "GAME BUG: Game is calling getRaw on low-res Bitmap; you may want to patch the game to improve graphics quality.";
-        const SDL_Surface *surf = p->selfHires->loadSurface();
+        const SDL_Surface *surf = p->selfHires->readSurface();
         resizePixels((const uint8_t *)surf->pixels, hiresSize, (uint8_t *)output, Vec2i(width(), height()));
         return true;
     }
@@ -4292,6 +4299,12 @@ SDL_Surface *Bitmap::surface() const
     /* A frame that draws the held text frees the surface, and it runs while
      * other Ruby threads run. With nullptr, bitmapGetPixel takes the lock. */
     return hasHires() || p->heldTextBox.w != 0 ? nullptr : p->surface;
+}
+
+SDL_Surface *Bitmap::readSurface() const
+{
+    SDL_Surface *loaded = surface();
+    return loaded ? loaded : loadSurface();
 }
 
 SDL_Surface *Bitmap::loadSurface() const

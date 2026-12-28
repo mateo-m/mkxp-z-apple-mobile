@@ -153,7 +153,8 @@ public:
 	                   const Vec4 &color, bool smooth) const;
     /* The CPU pixels already in memory, or null */
     SDL_Surface *surface() const;
-    /* The CPU pixels, read from the GPU when needed. Owned by the bitmap. */
+    /* The CPU pixels, read from the GPU when needed. Owned by the bitmap.
+     * The caller can change them, and then calls uploadCPURect. */
     SDL_Surface *loadSurface() const;
 	SDL_Surface *megaSurface() const;
 	void ensureNonMega() const;
@@ -208,6 +209,9 @@ public:
 
 private:
 	friend struct BitmapPrivate;
+
+	/* loadSurface, for a caller that does not change the pixels */
+	SDL_Surface *readSurface() const;
 
 	void stretchBlt(IntRect destRect,
 	                const Bitmap &source, IntRect sourceRect,

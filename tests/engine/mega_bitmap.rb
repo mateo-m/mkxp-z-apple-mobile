@@ -367,6 +367,39 @@ check('another thread reads the high-res copy after set_pixel') do |kind|
   end
 end
 
+check('get_pixel gives what set_pixel wrote when another thread read and drew in between') do |kind|
+  EngineTest.bitmap(kind.width, kind.height, RED) do |bitmap|
+    bitmap.get_pixel(0, 0)
+    bitmap.set_pixel(5, 5, GREEN)
+    Thread.new do
+      HM7::Native.apply_opacity(bitmap, 255)
+      bitmap.fill_rect(20, 20, 1, 1, BLUE)
+    end.join
+    EngineTest.assert_pixel(bitmap, [5, 5], GREEN_PIXEL, 'the pixel that was set')
+  end
+end
+
+# Graphics.update uploads the pixels while the thread reads them.
+check('a thread that reads during Graphics.update brings no old pixels back') do |kind|
+  EngineTest.bitmap(kind.width, 480) do |bitmap|
+    EngineTest.bitmap(8, 8) do |zoomed|
+      20.times do
+        bitmap.fill_rect(bitmap.rect, RED)
+        bitmap.get_pixel(0, 0)
+        bitmap.set_pixel(0, 0, GREEN)
+        reader = Thread.new { HM7::Native.apply_zoom(zoomed, bitmap, 0) }
+        Graphics.update
+        reader.join
+        bitmap.fill_rect(bitmap.rect, BLUE)
+        bitmap.get_pixel(0, 0)
+        bitmap.set_pixel(0, 0, GREEN)
+        bitmap.set_pixel(bitmap.width - 1, bitmap.height - 1, GREEN)
+        assert_copied_pixel(bitmap, [8, 8], BLUE_PIXEL, 'a pixel between the two')
+      end
+    end
+  end
+end
+
 def assert_set_pixel_keeps_others(bitmap, kind)
   last = last_point(kind)
   before = copied_pixel(bitmap, [8, 8])
@@ -458,6 +491,8 @@ check('set_pixel on each pixel takes less than 8 times as long as get_pixel') do
     5.times do
       bitmap.get_pixel(0, 0)
       read_ms << each_point_ms(bitmap) { |x, y| bitmap.get_pixel(x, y) }
+      bitmap.set_pixel(0, 0, GREEN)
+      Thread.new { bitmap.get_pixel(0, 0) }.join
       write_ms << each_point_ms(bitmap) { |x, y| bitmap.set_pixel(x, y, GREEN) }
     end
     read = format('%.1f', read_ms.min)
