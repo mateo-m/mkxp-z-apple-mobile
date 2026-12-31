@@ -40,6 +40,7 @@
 #include "ios_fatal_report.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <EGL/egl.h>
+#include <platform/PlatformMethods.h>
 
 #include "binding.h"
 #include "sharedstate.h"
@@ -764,6 +765,19 @@ static bool initANGLE(SDL_Window *win) {
   if (s_eglDisplay == EGL_NO_DISPLAY) {
     showInitError("ANGLE: eglGetDisplay failed");
     return false;
+  }
+
+  // EGL and GL give only a code. ANGLE passes the cause to these callbacks.
+  // A shader that Metal cannot compile arrives as a warning, not an error.
+  angle::PlatformMethods *platform = nullptr;
+  if (ANGLEGetDisplayPlatform(s_eglDisplay, angle::g_PlatformMethodNames,
+                              angle::g_NumPlatformMethods, nullptr, &platform)) {
+    platform->logError = [](angle::PlatformMethods *, const char *message) {
+      mkxp_debugLog("ERROR", "ANGLE", message);
+    };
+    platform->logWarning = [](angle::PlatformMethods *, const char *message) {
+      mkxp_debugLog("WARN", "ANGLE", message);
+    };
   }
 
   EGLint major, minor;
