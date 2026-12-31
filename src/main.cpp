@@ -40,6 +40,7 @@
 #include "ios_fatal_report.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <EGL/egl.h>
+#include <platform/PlatformMethods.h>
 
 #include "binding.h"
 #include "sharedstate.h"
@@ -759,12 +760,22 @@ int main(int argc, char *argv[]) {
   }
 }
 
+static void logANGLEError(angle::PlatformMethods *, const char *message) {
+  mkxp_debugLog("ERROR", "ANGLE", message);
+}
+
 static bool initANGLE(SDL_Window *win) {
   s_eglDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
   if (s_eglDisplay == EGL_NO_DISPLAY) {
     showInitError("ANGLE: eglGetDisplay failed");
     return false;
   }
+
+  // eglGetError gives only a code. ANGLE passes the cause to this callback.
+  angle::PlatformMethods *platform = nullptr;
+  if (ANGLEGetDisplayPlatform(s_eglDisplay, angle::g_PlatformMethodNames,
+                              angle::g_NumPlatformMethods, nullptr, &platform))
+    platform->logError = logANGLEError;
 
   EGLint major, minor;
   if (!eglInitialize(s_eglDisplay, &major, &minor)) {
