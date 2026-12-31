@@ -767,8 +767,8 @@ static bool initANGLE(SDL_Window *win) {
     return false;
   }
 
-  // EGL and GL give only a code. ANGLE passes the cause to these callbacks,
-  // for a shader that Metal cannot compile as a warning.
+  // EGL and GL give only a code. ANGLE passes the cause to these callbacks.
+  // A shader that Metal cannot compile arrives as a warning, not an error.
   angle::PlatformMethods *platform = nullptr;
   if (ANGLEGetDisplayPlatform(s_eglDisplay, angle::g_PlatformMethodNames,
                               angle::g_NumPlatformMethods, nullptr, &platform)) {
