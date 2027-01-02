@@ -131,6 +131,8 @@ EGLDisplay s_eglDisplay = EGL_NO_DISPLAY;
 EGLSurface s_eglSurface = EGL_NO_SURFACE;
 EGLContext s_eglContext = EGL_NO_CONTEXT;
 static SDL_MetalView s_metalView = nullptr;
+static void *s_metalLayer = nullptr;
+extern "C" void mkxp_getNextDrawableSize(void *layer, int *w, int *h, float *scale);
 
 /* Thin wrappers over EGL that preserve the old SDL_GL_* signatures.
  * `ctx` is a sentinel: the EGL context pointer cast to SDL_GLContext
@@ -154,6 +156,12 @@ void mkxpGL_GetDrawableSize(SDL_Window * /*win*/, int *w, int *h) {
     eglQuerySurface(s_eglDisplay, s_eglSurface, EGL_HEIGHT, &eglH);
     if (w) *w = eglW;
     if (h) *h = eglH;
+}
+
+// Safe on the render thread, where ANGLE reads the same properties before
+// each frame.
+void mkxpGL_GetNextDrawableSize(int *w, int *h, float *scale) {
+    mkxp_getNextDrawableSize(s_metalLayer, w, h, scale);
 }
 
 // Called on rotation / resize. eglQuerySurface returns a drawable size
@@ -814,7 +822,8 @@ static bool initANGLE(SDL_Window *win) {
     showInitError(std::string("ANGLE: SDL_Metal_CreateView failed: ") + SDL_GetError());
     return false;
   }
-  EGLNativeWindowType nativeWindow = (EGLNativeWindowType)SDL_Metal_GetLayer(s_metalView);
+  s_metalLayer = SDL_Metal_GetLayer(s_metalView);
+  EGLNativeWindowType nativeWindow = (EGLNativeWindowType)s_metalLayer;
 
   s_eglSurface = eglCreateWindowSurface(s_eglDisplay, eglConfig, nativeWindow, NULL);
   if (s_eglSurface == EGL_NO_SURFACE) {

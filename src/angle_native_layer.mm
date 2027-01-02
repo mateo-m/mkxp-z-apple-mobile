@@ -3,6 +3,18 @@
 
 #include <TargetConditionals.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+
+// The size that ANGLE gives the next drawable (calcExpectedDrawableSize in
+// SurfaceMtl.mm). The layer's drawableSize changes later than its bounds.
+extern "C" void mkxp_getNextDrawableSize(void *layer, int *w, int *h, float *scale) {
+    CAMetalLayer *metalLayer = (__bridge CAMetalLayer *)layer;
+    const CGSize size = metalLayer.bounds.size;
+    const CGFloat contentsScale = metalLayer.contentsScale;
+    *w = (int)(size.width * contentsScale);
+    *h = (int)(size.height * contentsScale);
+    *scale = (float)contentsScale;
+}
 
 // ANGLE's GL_MAX_TEXTURE_SIZE can exceed the actual Metal device limit
 // (e.g. ANGLE reports 16384 on simulator where Metal only supports 8192).
