@@ -62,6 +62,7 @@
 extern EGLDisplay s_eglDisplay;
 extern EGLSurface s_eglSurface;
 extern EGLContext s_eglContext;
+extern void mkxpGL_GetNextDrawableSize(int *w, int *h);
 
 // Local copies of mkxpGL_SwapWindow / mkxpGL_MakeCurrent from main.cpp.
 // Duplicated because both TUs need access to the EGL globals.
@@ -964,6 +965,23 @@ struct GraphicsPrivate {
             threadData->ethread->notifyGameScreenChange(screen);
         }
     }
+
+    /* ANGLE gives the next drawable the size of the layer. AppKit can resize
+     * the layer and then hold the main thread for the whole full-screen
+     * animation, so the resize event comes after it. A frame with the old
+     * viewport would show in a corner until then. */
+    void matchDrawableSize() {
+        int w = 0, h = 0;
+        mkxpGL_GetNextDrawableSize(&w, &h);
+        if (w <= 0 || h <= 0 || (w == winSize.x && h == winSize.y))
+            return;
+
+        winSize = Vec2i(w, h);
+        if (integerScaleActive && findHighestIntegerScale())
+            rebuildIntegerScaleBuffer();
+        recalculateScreenSize(threadData->config.fixedAspectRatio);
+        updateScreenResoRatio(threadData);
+    }
     
     void checkShutDownReset() {
         shState->checkShutdown();
@@ -1052,6 +1070,7 @@ struct GraphicsPrivate {
     
     void redrawScreen() {
         screen.composite();
+        matchDrawableSize();
         
         // maybe unspaghetti this later
         if (integerScaleStepApplicable() && !integerLastMileScaling)
@@ -1544,6 +1563,7 @@ void Graphics::transition(int duration, const char *filename, int vague) {
         p->screenQuad.draw();
         
         p->checkResize();
+        p->matchDrawableSize();
         
         /* Then blit it flipped and scaled to the screen */
         FBO::unbind();
