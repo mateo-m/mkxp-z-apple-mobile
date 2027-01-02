@@ -985,6 +985,9 @@ struct GraphicsPrivate {
             rebuildIntegerScaleBuffer();
         recalculateScreenSize(threadData->config.fixedAspectRatio);
         updateScreenResoRatio(threadData);
+
+        SDL_Rect screen = {scOffset.x, scOffset.y, scSize.x, scSize.y};
+        threadData->ethread->notifyGameScreenChange(screen);
     }
     
     void checkShutDownReset() {
