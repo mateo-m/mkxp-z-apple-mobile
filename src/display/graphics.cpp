@@ -62,7 +62,7 @@
 extern EGLDisplay s_eglDisplay;
 extern EGLSurface s_eglSurface;
 extern EGLContext s_eglContext;
-extern void mkxpGL_GetNextDrawableSize(int *w, int *h);
+extern void mkxpGL_GetNextDrawableSize(int *w, int *h, float *scale);
 
 // Local copies of mkxpGL_SwapWindow / mkxpGL_MakeCurrent from main.cpp.
 // Duplicated because both TUs need access to the EGL globals.
@@ -972,11 +972,15 @@ struct GraphicsPrivate {
      * viewport would show in a corner until then. */
     void matchDrawableSize() {
         int w = 0, h = 0;
-        mkxpGL_GetNextDrawableSize(&w, &h);
-        if (w <= 0 || h <= 0 || (w == winSize.x && h == winSize.y))
+        float scale = 0;
+        mkxpGL_GetNextDrawableSize(&w, &h, &scale);
+        if (w <= 0 || h <= 0 || scale <= 0)
+            return;
+        if (w == winSize.x && h == winSize.y && scale == backingScaleFactor)
             return;
 
         winSize = Vec2i(w, h);
+        backingScaleFactor = scale;
         if (integerScaleActive && findHighestIntegerScale())
             rebuildIntegerScaleBuffer();
         recalculateScreenSize(threadData->config.fixedAspectRatio);
@@ -1215,12 +1219,14 @@ struct GraphicsPrivate {
     /* Blit the frozen scene buffer to the screen and swap.
      * Used by fadeout/fadein when the scene is frozen. */
     void blitFrozenSceneToScreen() {
+        matchDrawableSize();
+
         int scaleIsSpecial = GLMeta::blitScaleIsSpecial(
             integerScaleBuffer, false,
             IntRect(0, 0, scSize.x, scSize.y),
             frozenScene, IntRect(0, 0, scRes.x, scRes.y));
 
-        GLMeta::blitBeginScreen(scSize, scaleIsSpecial);
+        GLMeta::blitBeginScreen(winSize, scaleIsSpecial);
         GLMeta::blitSource(frozenScene, scaleIsSpecial);
 
         FBO::clear();

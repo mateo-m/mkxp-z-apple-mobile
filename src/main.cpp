@@ -132,7 +132,7 @@ EGLSurface s_eglSurface = EGL_NO_SURFACE;
 EGLContext s_eglContext = EGL_NO_CONTEXT;
 static SDL_MetalView s_metalView = nullptr;
 static void *s_metalLayer = nullptr;
-extern "C" void mkxp_getNextDrawableSize(void *layer, int *w, int *h);
+extern "C" void mkxp_getNextDrawableSize(void *layer, int *w, int *h, float *scale);
 
 /* Thin wrappers over EGL that preserve the old SDL_GL_* signatures.
  * `ctx` is a sentinel: the EGL context pointer cast to SDL_GLContext
@@ -160,8 +160,8 @@ void mkxpGL_GetDrawableSize(SDL_Window * /*win*/, int *w, int *h) {
 
 // Safe on the render thread, where ANGLE reads the same properties before
 // each frame.
-void mkxpGL_GetNextDrawableSize(int *w, int *h) {
-    mkxp_getNextDrawableSize(s_metalLayer, w, h);
+void mkxpGL_GetNextDrawableSize(int *w, int *h, float *scale) {
+    mkxp_getNextDrawableSize(s_metalLayer, w, h, scale);
 }
 
 // Called on rotation / resize. eglQuerySurface returns a drawable size

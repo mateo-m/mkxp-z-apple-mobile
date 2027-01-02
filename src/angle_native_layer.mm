@@ -7,10 +7,13 @@
 
 // The size that ANGLE gives the next drawable (calcExpectedDrawableSize in
 // SurfaceMtl.mm). The layer's drawableSize changes later than its bounds.
-extern "C" void mkxp_getNextDrawableSize(void *layer, int *w, int *h) {
+extern "C" void mkxp_getNextDrawableSize(void *layer, int *w, int *h, float *scale) {
     CAMetalLayer *metalLayer = (__bridge CAMetalLayer *)layer;
-    *w = (int)(metalLayer.bounds.size.width * metalLayer.contentsScale);
-    *h = (int)(metalLayer.bounds.size.height * metalLayer.contentsScale);
+    const CGSize size = metalLayer.bounds.size;
+    const CGFloat contentsScale = metalLayer.contentsScale;
+    *w = (int)(size.width * contentsScale);
+    *h = (int)(size.height * contentsScale);
+    *scale = (float)contentsScale;
 }
 
 // ANGLE's GL_MAX_TEXTURE_SIZE can exceed the actual Metal device limit
