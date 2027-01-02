@@ -117,6 +117,20 @@ values.each_with_index do |code, index|
   assert_eq(run_section(index, code), IOS::NullStub, "a value on its own line stays a stub: #{code.inspect}")
 end
 
+# MeLT reads the reserve size of an optional party script and
+# subtracts it. The stub made `4 - stub` raise "coerce must return
+# [x, y]" when the menu opened.
+melt = "back_number = (Game_Party::BACKWARD_MEMBERS rescue 0)\n4 - back_number\n"
+used = "back_number = Game_Party::BACKWARD_MEMBERS\n"
+$RGSS_SCRIPTS = [[0, 'MeLT', '', melt], [0, 'Used', '', used]]
+class Game_Party; end
+assert_eq(run_section(0, melt), 4, 'a constant before a rescue modifier raises NameError')
+assert_eq(run_section(1, used), IOS::NullStub, 'a constant without a rescue modifier stays a stub')
+declared = "(Game_Party::BACKWARD_MEMBERS rescue 0)\n"
+$RGSS_SCRIPTS = [[0, 'Declared', '', declared], [0, 'Party', '', "  BACKWARD_MEMBERS = 2\n"]]
+assert_eq(run_section(0, declared), IOS::NullStub,
+          'a rescued constant that a section declares stays a stub')
+
 later = 'begin; SjisScene; rescue NameError; :missing; end'
 $RGSS_SCRIPTS = [[0, "\x82\x65", '', later], [0, 'Scene', '', "class SjisScene\nend\n"]]
 assert_eq(run_section(0, later), :missing,
@@ -127,4 +141,4 @@ $RGSS_SCRIPTS = [[0, 'Other game', '', "class Unrelated\nend\n"],
 assert_eq(run_section(0, 'begin; LanguageScene; rescue NameError; :missing; end'), :missing,
           'a new script list is read again')
 
-test_passed('test_game_constants', 20)
+test_passed('test_game_constants', 23)

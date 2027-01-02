@@ -620,14 +620,18 @@ module IOS
   # A statement that is only a constant, with a value that nothing
   # reads, has no use but to find out if the constant exists. King Exit
   # looks for an optional battle script that way, and rescues the
-  # NameError. A name that a section declares keeps the stub, because
-  # that section can have failed on iOS.
+  # NameError. A constant right before a rescue modifier is an optional
+  # setting of another script: MeLT reads
+  # `(Game_Party::BACKWARD_MEMBERS rescue 0)` and subtracts it. A name
+  # that a section declares keeps the stub, because that section can
+  # have failed on iOS.
   def self.constant_probe?(name, frame)
     game_constant_sections
     key = [name, frame]
     return @constant_probes[key] if @constant_probes.key?(key)
 
-    @constant_probes[key] = lone_constant?(frame) && !declared?(name)
+    probe = lone_constant?(frame) || rescued_constant?(name, frame)
+    @constant_probes[key] = probe && !declared?(name)
   end
 
   # Ruby 1.8 leaves the top level of a script out of `caller`, but not
@@ -636,6 +640,11 @@ module IOS
     raise 'position'
   rescue RuntimeError => e
     e.backtrace.last
+  end
+
+  def self.rescued_constant?(name, frame)
+    _before, line, _after = source_lines(frame)
+    line.to_s =~ /(?:\A|[^\w:])(?:::)?(?:[A-Z]\w*::)*#{name}[ \t]+rescue\b/ ? true : false
   end
 
   def self.lone_constant?(frame)
